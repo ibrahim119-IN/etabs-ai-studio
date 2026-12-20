@@ -95,6 +95,8 @@ public static class CodePackRepository
     {
         var candidates = new List<string>();
         if (!string.IsNullOrWhiteSpace(hintDir)) candidates.Add(hintDir);
+        string? procDir = Path.GetDirectoryName(Environment.ProcessPath);
+        if (!string.IsNullOrWhiteSpace(procDir)) candidates.Add(Path.Combine(procDir, "codes"));
         candidates.Add(Path.Combine(AppContext.BaseDirectory, "codes"));
         candidates.Add(Path.Combine(Directory.GetCurrentDirectory(), "codes"));
         // Walk up from base directory (useful during dotnet test / dotnet run)

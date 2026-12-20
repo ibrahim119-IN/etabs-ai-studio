@@ -45,6 +45,31 @@ public static class Program
                     return 0;
                 }
 
+                case "setup":
+                {
+                    var opts = new SetupOptions();
+                    for (int i = 1; i < args.Length; i++)
+                    {
+                        switch (args[i].ToLowerInvariant())
+                        {
+                            case "--auto": opts.Client = "auto"; break;
+                            case "--all": opts.Client = "all"; break;
+                            case "--dry-run": opts.DryRun = true; break;
+                            case "--json": opts.JsonOutput = true; break;
+                            case "--client" when i + 1 < args.Length: opts.Client = args[++i]; break;
+                            default:
+                                if (!args[i].StartsWith('-')) opts.Client = args[i];
+                                break;
+                        }
+                    }
+                    var rep = SetupInstaller.Run(opts);
+                    if (opts.JsonOutput)
+                        PrintJson(JsonSerializer.SerializeToNode(rep, ToolHandlers.JsonOpts)!);
+                    else
+                        SetupInstaller.PrintHumanSummary(rep);
+                    return rep.Clients.Any(c => c.Status == "Error") ? 1 : 0;
+                }
+
                 case "audit-edb":
                 {
                     if (args.Length < 2) { Console.Error.WriteLine("Usage: etabs-ai-mcp audit-edb <model.edb> [codePackId] [city] [outReportDir]"); return 2; }
@@ -105,6 +130,9 @@ USAGE:
   etabs-ai-mcp status               Check installed ETABS versions, live instance, and available code packs
   etabs-ai-mcp list-codes           List all building code packs (SBC, ACI/ASCE, ECP) and city presets
   etabs-ai-mcp call <tool> <json>   Invoke any MCP tool directly from CLI (pass @file.json for file input)
+  etabs-ai-mcp setup [--auto|--client <name>|--all] [--dry-run] [--json]
+                                    Auto-connect this tool as a plugin/MCP server in Antigravity,
+                                    Claude Desktop/Code, Cursor, Windsurf, Gemini CLI, and Codex
   etabs-ai-mcp audit-edb <file.edb> [codePackId] [city] [outDir]
                                     Run full 10-point QA & building-code audit on an existing ETABS model
 """);
