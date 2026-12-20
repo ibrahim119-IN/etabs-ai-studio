@@ -1,0 +1,83 @@
+using System.Text.Json.Nodes;
+using EtabsAiStudio.Core.Codes;
+using EtabsAiStudio.Core.Reporting;
+using EtabsAiStudio.Mcp;
+using Xunit;
+
+namespace EtabsAiStudio.Tests;
+
+public sealed class CodePacksAndMcpProtocolTests
+{
+    [Fact]
+    public void CodePacks_LoadSbcAciAndEcpCleanly()
+    {
+        var packs = CodePackRepository.LoadAll();
+        Assert.True(packs.Count >= 3);
+
+        var sbc = CodePackRepository.LoadById("sbc-301-304");
+        Assert.Equal("ACI 318-14", sbc.EtabsConcreteDesignCode);
+        Assert.True(sbc.Modifiers.RigidZoneOverColumns);
+        Assert.Equal(1.0, sbc.Modifiers.BeamJ);
+        Assert.True(sbc.Cities.ContainsKey("Jeddah"));
+        Assert.True(sbc.Cities.ContainsKey("Riyadh"));
+        Assert.True(sbc.Cities.ContainsKey("Madinah"));
+
+        var ecp = CodePackRepository.LoadById("ecp-203-201");
+        Assert.True(ecp.Cities.ContainsKey("Cairo"));
+    }
+
+    [Fact]
+    public void McpServer_HandlesInitializeToolsListAndToolsCall()
+    {
+        string? initResp = McpServer.ProcessJsonRpcMessage("\uFEFF" + """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}""");
+        Assert.NotNull(initResp);
+        Assert.False(initResp!.StartsWith('\uFEFF'));
+        var initNode = JsonNode.Parse(initResp!)!.AsObject();
+        Assert.Equal("etabs-ai-studio", initNode["result"]!["serverInfo"]!["name"]!.GetValue<string>());
+
+        // Notification must return null
+        Assert.Null(McpServer.ProcessJsonRpcMessage("""{"jsonrpc":"2.0","method":"notifications/initialized"}"""));
+
+        string? listResp = McpServer.ProcessJsonRpcMessage("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
+        var tools = JsonNode.Parse(listResp!)!["result"]!["tools"]!.AsArray();
+        Assert.Equal(9, tools.Count);
+
+        string? callResp = McpServer.ProcessJsonRpcMessage("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"code_list_packs","arguments":{}}}""");
+        var callObj = JsonNode.Parse(callResp!)!["result"]!.AsObject();
+        Assert.False(callObj["isError"]!.GetValue<bool>());
+        Assert.Contains("sbc-301-304", callObj["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void QaReportGenerator_GeneratesValidMarkdownAndHtml()
+    {
+        var audit = new EtabsQaAuditReport
+        {
+            ModelPath = @"C:\Temp\Sample.edb",
+            EtabsVersion = "ETABS 23.0",
+            CodePackId = "sbc-301-304",
+            CodePackName = "SBC 301-18 / 304-18",
+            City = "Jeddah",
+            OverallPassed = true,
+            Geometry = new ModelGeometryAudit { StoryCount = 4, ColumnCount = 137, BeamCount = 212, SlabCount = 45, RigidZoneOverColumnsEnabled = true, EndLengthRigidZoneFactor = 0.5 },
+            Modal = new ModalAuditResult { ModesComputed = 64, T1Seconds = 0.80, CumulativeUx = 0.96, CumulativeUy = 0.95, CumulativeRz = 0.94 },
+            SeismicScaling = new SeismicScalingAudit { StaticEqxKn = 782.9, DynamicRsxKn = 782.9, StaticEqyKn = 782.9, DynamicRsyKn = 782.9, Passed = true },
+            ColumnDesign = new FrameDesignAudit { Total = 137, Passed = 133, Failed = 4 },
+            BeamDesign = new FrameDesignAudit { Total = 212, Passed = 140, Failed = 72 }
+        };
+
+        string outDir = Path.Combine(Path.GetTempPath(), $"etabs_ai_rep_{Guid.NewGuid():N}");
+        try
+        {
+            var (md, html) = QaReportGenerator.Generate(audit, null, outDir);
+            Assert.True(File.Exists(md));
+            Assert.True(File.Exists(html));
+            Assert.Contains("96.00%", File.ReadAllText(md));
+            Assert.Contains("ALL CORE CHECKS PASS", File.ReadAllText(html));
+        }
+        finally
+        {
+            if (Directory.Exists(outDir)) Directory.Delete(outDir, true);
+        }
+    }
+}

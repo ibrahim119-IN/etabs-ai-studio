@@ -1,0 +1,256 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using EtabsAiStudio.Core.Codes;
+using EtabsAiStudio.Core.Dxf;
+using EtabsAiStudio.Core.Models;
+using EtabsAiStudio.Core.Rendering;
+using EtabsAiStudio.Core.Reporting;
+using EtabsAiStudio.Core.Topology;
+using EtabsAiStudio.Core.Validation;
+using EtabsAiStudio.Etabs;
+
+namespace EtabsAiStudio.Mcp;
+
+public static class ToolHandlers
+{
+    public static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true
+    };
+
+    public static JsonNode ExecuteTool(string toolName, JsonObject args) => toolName switch
+    {
+        "etabs_status" => HandleEtabsStatus(),
+        "code_list_packs" => HandleCodeListPacks(),
+        "dxf_inspect_layers" => HandleDxfInspectLayers(args),
+        "dxf_build_clean_spec" => HandleDxfBuildCleanSpec(args),
+        "spec_validate_gate0" => HandleSpecValidateGate0(args),
+        "etabs_build_model" => HandleEtabsBuildModel(args),
+        "etabs_apply_code_loads" => HandleEtabsApplyCodeLoads(args),
+        "etabs_run_and_audit" => HandleEtabsRunAndAudit(args),
+        "etabs_generate_report" => HandleEtabsGenerateReport(args),
+        _ => throw new ArgumentException($"Unknown tool: {toolName}")
+    };
+
+    public static JsonNode HandleEtabsStatus()
+    {
+        var installs = EtabsResolver.DiscoverInstallations();
+        var (running, activePath, ver) = EtabsSession.ProbeRunningInstance();
+        var packs = CodePackRepository.LoadAll();
+
+        return JsonSerializer.SerializeToNode(new
+        {
+            installedEtabs = installs.Select(i => new { i.Version, i.InstallDir, i.DllPath }).ToList(),
+            liveInstance = new { isRunning = running, version = ver, activeModelPath = activePath },
+            codesDirectory = CodePackRepository.FindCodesDirectory(),
+            availableCodePacks = packs.Select(p => new { p.Id, p.Name, p.Country, cities = p.Cities.Keys.ToList() }).ToList()
+        }, JsonOpts)!;
+    }
+
+    public static JsonNode HandleCodeListPacks()
+    {
+        var packs = CodePackRepository.LoadAll();
+        return JsonSerializer.SerializeToNode(packs, JsonOpts)!;
+    }
+
+    public static JsonNode HandleDxfInspectLayers(JsonObject args)
+    {
+        var paths = args["dxfPaths"]?.AsArray()?.Select(n => n!.GetValue<string>()).ToList()
+            ?? (args["dxfPath"] != null ? [args["dxfPath"]!.GetValue<string>()] : throw new ArgumentException("Provide 'dxfPaths' array or 'dxfPath'."));
+        bool isTie = args["isTieBeamLevel"]?.GetValue<bool>() ?? false;
+
+        var results = new List<object>();
+        foreach (var p in paths)
+        {
+            var doc = DxfParser.Parse(p);
+            var layers = LayerClassifier.ClassifyDocument(doc, isTie);
+            results.Add(new
+            {
+                filePath = doc.FilePath,
+                acadVersion = doc.AcadVersion,
+                detectedUnits = doc.DetectedUnitName,
+                scaleToMeters = doc.UnitScaleToMeters,
+                boundingBox = new { doc.MinX, doc.MaxX, doc.MinY, doc.MaxY, widthM = Math.Round(doc.MaxX - doc.MinX, 2), depthM = Math.Round(doc.MaxY - doc.MinY, 2) },
+                totalLines = doc.Lines.Count,
+                totalPolylines = doc.Polylines.Count,
+                totalCircles = doc.Circles.Count,
+                layers = layers.Select(l => new
+                {
+                    l.LayerName,
+                    role = l.Role.ToString(),
+                    l.SectionName,
+                    l.WidthM,
+                    l.DepthOrThicknessM,
+                    l.LineCount,
+                    l.PolylineCount,
+                    l.CircleCount
+                }).ToList()
+            });
+        }
+        return JsonSerializer.SerializeToNode(new { files = results }, JsonOpts)!;
+    }
+
+    public static JsonNode HandleDxfBuildCleanSpec(JsonObject args)
+    {
+        var storiesNode = args["stories"]?.AsArray()
+            ?? throw new ArgumentException("'stories' array is required: [{ storyName, heightM, dxfPath, isTieBeamLevel?, isRoof? }]");
+
+        var storyInputs = new List<StoryDxfInput>();
+        foreach (var item in storiesNode)
+        {
+            var obj = item!.AsObject();
+            Dictionary<string, string>? overrides = null;
+            if (obj["layerOverrides"] is JsonObject lo)
+            {
+                overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in lo) overrides[kv.Key] = kv.Value!.GetValue<string>();
+            }
+            storyInputs.Add(new StoryDxfInput
+            {
+                StoryName = obj["storyName"]!.GetValue<string>(),
+                HeightM = obj["heightM"]!.GetValue<double>(),
+                DxfPath = obj["dxfPath"]!.GetValue<string>(),
+                IsTieBeamLevel = obj["isTieBeamLevel"]?.GetValue<bool>() ?? false,
+                IsRoof = obj["isRoof"]?.GetValue<bool>() ?? false,
+                LayerOverrides = overrides
+            });
+        }
+
+        string outDir = args["outputDir"]?.GetValue<string>()
+            ?? Path.Combine(Path.GetDirectoryName(storyInputs[0].DxfPath) ?? Directory.GetCurrentDirectory(), "etabs_ai_output");
+        Directory.CreateDirectory(outDir);
+
+        var opts = new TopologyOptions
+        {
+            ProjectName = args["projectName"]?.GetValue<string>() ?? "Structural_Project",
+            CodePackId = args["codePackId"]?.GetValue<string>() ?? "sbc-301-304",
+            City = args["city"]?.GetValue<string>() ?? "Jeddah",
+            ConcreteFcuMpa = args["concreteFcuMpa"]?.GetValue<double>() ?? 35.0,
+            RebarFyMpa = args["rebarFyMpa"]?.GetValue<double>() ?? 420.0,
+            ExteriorWallLoadKnPerM = args["exteriorWallLoadKnPerM"]?.GetValue<double>() ?? 7.0,
+            RoofParapetLoadKnPerM = args["roofParapetLoadKnPerM"]?.GetValue<double>() ?? 2.5,
+            MinBeamLengthM = args["minBeamLengthM"]?.GetValue<double>() ?? 0.80,
+            EnableSecondaryTJointReleases = args["enableSecondaryTJointReleases"]?.GetValue<bool>() ?? true
+        };
+
+        var (spec, summaries) = AutoTopologyEngine.BuildFromDxfs(storyInputs, opts);
+        var gate0 = TopologyGate0.Validate(spec, summaries, opts.MinBeamLengthM);
+
+        string specPath = Path.Combine(outDir, "model_spec.json");
+        File.WriteAllText(specPath, JsonSerializer.Serialize(spec, JsonOpts));
+
+        string rendersDir = Path.Combine(outDir, "plan_renders");
+        var renderedImages = PlanVisualizer.RenderAllStories(spec, rendersDir);
+
+        return JsonSerializer.SerializeToNode(new
+        {
+            specPath,
+            gate0Passed = gate0.Passed,
+            totalErrors = gate0.TotalErrors,
+            totalWarnings = gate0.TotalWarnings,
+            gridXCount = spec.GridX.Count,
+            gridYCount = spec.GridY.Count,
+            storySummaries = summaries,
+            checks = gate0.Checks,
+            renderedPlanImages = renderedImages
+        }, JsonOpts)!;
+    }
+
+    public static JsonNode HandleSpecValidateGate0(JsonObject args)
+    {
+        string specPath = args["specPath"]?.GetValue<string>() ?? throw new ArgumentException("'specPath' is required.");
+        double minLen = args["minBeamLengthM"]?.GetValue<double>() ?? 0.80;
+        var spec = JsonSerializer.Deserialize<StructuralModelSpec>(File.ReadAllText(specPath), JsonOpts)
+            ?? throw new InvalidOperationException("Failed to deserialize StructuralModelSpec.");
+        var gate0 = TopologyGate0.Validate(spec, null, minLen);
+        File.WriteAllText(specPath, JsonSerializer.Serialize(spec, JsonOpts));
+        return JsonSerializer.SerializeToNode(gate0, JsonOpts)!;
+    }
+
+    public static JsonNode HandleEtabsBuildModel(JsonObject args)
+    {
+        string specPath = args["specPath"]?.GetValue<string>() ?? throw new ArgumentException("'specPath' is required.");
+        string outputEdbPath = args["outputEdbPath"]?.GetValue<string>() ?? throw new ArgumentException("'outputEdbPath' is required.");
+        bool keepOpen = args["keepEtabsOpen"]?.GetValue<bool>() ?? false;
+
+        var spec = JsonSerializer.Deserialize<StructuralModelSpec>(File.ReadAllText(specPath), JsonOpts)
+            ?? throw new InvalidOperationException("Failed to deserialize StructuralModelSpec.");
+        var pack = CodePackRepository.LoadById(spec.CodePackId);
+
+        using var session = EtabsSession.AttachOrStart(preferAttach: true, keepOpen: keepOpen);
+        var result = EtabsModelBuilder.Build(session, spec, pack, outputEdbPath);
+        return JsonSerializer.SerializeToNode(result, JsonOpts)!;
+    }
+
+    public static JsonNode HandleEtabsApplyCodeLoads(JsonObject args)
+    {
+        string specPath = args["specPath"]?.GetValue<string>() ?? throw new ArgumentException("'specPath' is required.");
+        string edbPath = args["edbPath"]?.GetValue<string>() ?? throw new ArgumentException("'edbPath' is required.");
+        string? codePackId = args["codePackId"]?.GetValue<string>();
+        string? city = args["city"]?.GetValue<string>();
+        bool keepOpen = args["keepEtabsOpen"]?.GetValue<bool>() ?? false;
+
+        var spec = JsonSerializer.Deserialize<StructuralModelSpec>(File.ReadAllText(specPath), JsonOpts)
+            ?? throw new InvalidOperationException("Failed to deserialize StructuralModelSpec.");
+        var pack = CodePackRepository.LoadById(codePackId ?? spec.CodePackId);
+
+        using var session = EtabsSession.AttachOrStart(preferAttach: true, keepOpen: keepOpen);
+        session.EnsureModelOpen(edbPath);
+
+        var res = EtabsCodeApplier.Apply(session, spec, pack, city ?? spec.City, edbPath);
+        return JsonSerializer.SerializeToNode(res, JsonOpts)!;
+    }
+
+    public static JsonNode HandleEtabsRunAndAudit(JsonObject args)
+    {
+        string? edbPath = args["edbPath"]?.GetValue<string>();
+        string? specPath = args["specPath"]?.GetValue<string>();
+        string codePackId = args["codePackId"]?.GetValue<string>() ?? "sbc-301-304";
+        string city = args["city"]?.GetValue<string>() ?? "Jeddah";
+        bool runAnalysis = args["runAnalysisAndDesign"]?.GetValue<bool>() ?? true;
+        bool autoScaleRs = args["autoScaleResponseSpectrum"]?.GetValue<bool>() ?? true;
+        string? outputAuditJson = args["outputAuditJsonPath"]?.GetValue<string>();
+        bool keepOpen = args["keepEtabsOpen"]?.GetValue<bool>() ?? false;
+
+        StructuralModelSpec? spec = null;
+        if (!string.IsNullOrWhiteSpace(specPath) && File.Exists(specPath))
+        {
+            spec = JsonSerializer.Deserialize<StructuralModelSpec>(File.ReadAllText(specPath), JsonOpts);
+            if (spec != null && args["codePackId"] == null) codePackId = spec.CodePackId;
+            if (spec != null && args["city"] == null) city = spec.City;
+        }
+        var pack = CodePackRepository.LoadById(codePackId);
+
+        using var session = EtabsSession.AttachOrStart(preferAttach: true, keepOpen: keepOpen);
+        if (!string.IsNullOrWhiteSpace(edbPath))
+            session.EnsureModelOpen(edbPath);
+
+        var audit = EtabsQaAuditor.RunAndAudit(session, pack, city, spec, runAnalysis, autoScaleRs);
+        if (!string.IsNullOrWhiteSpace(outputAuditJson))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputAuditJson))!);
+            File.WriteAllText(outputAuditJson, JsonSerializer.Serialize(audit, JsonOpts));
+        }
+
+        return JsonSerializer.SerializeToNode(audit, JsonOpts)!;
+    }
+
+    public static JsonNode HandleEtabsGenerateReport(JsonObject args)
+    {
+        string auditJsonPath = args["auditJsonPath"]?.GetValue<string>() ?? throw new ArgumentException("'auditJsonPath' is required.");
+        string outputDir = args["outputDir"]?.GetValue<string>() ?? Path.GetDirectoryName(Path.GetFullPath(auditJsonPath))!;
+        string? specPath = args["specPath"]?.GetValue<string>();
+        var images = args["planImagePaths"]?.AsArray()?.Select(x => x!.GetValue<string>()).ToList();
+
+        var audit = JsonSerializer.Deserialize<EtabsQaAuditReport>(File.ReadAllText(auditJsonPath), JsonOpts)
+            ?? throw new InvalidOperationException("Failed to deserialize EtabsQaAuditReport.");
+        StructuralModelSpec? spec = (!string.IsNullOrWhiteSpace(specPath) && File.Exists(specPath))
+            ? JsonSerializer.Deserialize<StructuralModelSpec>(File.ReadAllText(specPath), JsonOpts)
+            : null;
+
+        var (mdPath, htmlPath) = QaReportGenerator.Generate(audit, spec, outputDir, images);
+        return JsonSerializer.SerializeToNode(new { markdownPath = mdPath, htmlPath }, JsonOpts)!;
+    }
+}

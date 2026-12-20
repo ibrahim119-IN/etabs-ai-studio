@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>etabs-ai-mcp</AssemblyName>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EtabsAiStudio.Core\EtabsAiStudio.Core.csproj" />
+    <ProjectReference Include="..\EtabsAiStudio.Etabs\EtabsAiStudio.Etabs.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/EtabsAiStudio.Core/EtabsAiStudio.Core.csproj" />
+    <Project Path="src/EtabsAiStudio.Etabs/EtabsAiStudio.Etabs.csproj" />
+    <Project Path="src/EtabsAiStudio.Mcp/EtabsAiStudio.Mcp.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EtabsAiStudio.Tests/EtabsAiStudio.Tests.csproj" />
+  </Folder>
+</Solution>

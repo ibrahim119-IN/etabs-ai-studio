@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "etabs-ai-studio": {
+      "command": "./dist/etabs-ai-mcp.exe",
+      "args": ["--mcp"]
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "etabs-ai-studio": {
+      "command": "${PLUGIN_ROOT}/dist/etabs-ai-mcp.exe",
+      "args": ["--mcp"],
+      "env": {}
+    }
+  }
+}

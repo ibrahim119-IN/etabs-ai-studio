@@ -1,0 +1,11 @@
+{
+  "name": "etabs-ai-studio",
+  "version": "1.0.0",
+  "description": "Universal C# (.NET 8) MCP Server for CSI ETABS 20-23 structural modeling, code loading, and QA auditing.",
+  "mcpServers": {
+    "etabs-ai-studio": {
+      "command": "${extensionPath}/dist/etabs-ai-mcp.exe",
+      "args": ["--mcp"]
+    }
+  }
+}

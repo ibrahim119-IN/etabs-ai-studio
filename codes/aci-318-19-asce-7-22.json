@@ -1,0 +1,56 @@
+{
+  "id": "aci-318-19-asce-7-22",
+  "name": "International Concrete & Loading (ACI 318-19 / ASCE 7-16/22)",
+  "country": "International / USA",
+  "etabsConcreteDesignCode": "ACI 318-19",
+  "etabsAutoSeismicCode": "ASCE 7-16",
+  "etabsAutoWindCode": "ASCE 7-16",
+  "gravity": {
+    "floorCoverKnM2": 1.8,
+    "partitionsKnM2": 1.5,
+    "residentialLiveKnM2": 2.0,
+    "roofLiveKnM2": 1.0,
+    "exteriorWallKnM": 6.5,
+    "roofParapetKnM": 2.2
+  },
+  "modifiers": {
+    "columnI": 0.70,
+    "columnJ": 1.00,
+    "beamI": 0.35,
+    "beamJ": 1.00,
+    "slabBendingM": 0.25,
+    "slabMembraneF": 1.00,
+    "wallBendingM": 0.35,
+    "wallMembraneF": 0.70,
+    "endLengthRigidZoneFactor": 0.50,
+    "rigidZoneOverColumns": true
+  },
+  "seismic": {
+    "r": 3.0,
+    "omega0": 3.0,
+    "cd": 2.5,
+    "importanceIe": 1.0,
+    "rho": 1.0,
+    "eccentricity": 0.05,
+    "dampingRatio": 0.05,
+    "ctAndX": "0.016; 0.9",
+    "minModalMassParticipation": 0.90,
+    "minRsToStaticBaseShearRatio": 1.00
+  },
+  "massSource": {
+    "deadFactor": 1.0,
+    "superDeadFactor": 1.0,
+    "liveFactor": 0.25
+  },
+  "drifts": {
+    "maxInelasticStoryDrift": 0.020,
+    "maxTorsionalIrregularityRatio": 1.20,
+    "extremeTorsionalIrregularityRatio": 1.40
+  },
+  "cities": {
+    "Dubai":   { "ss": 0.35, "s1": 0.12, "tL": 8.0, "siteClass": "D", "fa": 1.52, "fv": 2.32, "sdc": "C", "windSpeedMph": 100.0, "windExposure": "C" },
+    "Doha":    { "ss": 0.14, "s1": 0.05, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 100.0, "windExposure": "C" },
+    "LowSeis": { "ss": 0.20, "s1": 0.07, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 105.0, "windExposure": "C" },
+    "ModSeis": { "ss": 0.50, "s1": 0.18, "tL": 8.0, "siteClass": "D", "fa": 1.40, "fv": 2.08, "sdc": "C", "windSpeedMph": 115.0, "windExposure": "C" }
+  }
+}

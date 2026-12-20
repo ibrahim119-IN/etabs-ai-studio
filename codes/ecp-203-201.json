@@ -1,0 +1,56 @@
+{
+  "id": "ecp-203-201",
+  "name": "Egyptian Code (ECP 203-2020 Concrete / ECP 201-2012 Loads, mapped via ACI/ASCE equivalent in ETABS)",
+  "country": "Egypt",
+  "etabsConcreteDesignCode": "ACI 318-14",
+  "etabsAutoSeismicCode": "ASCE 7-16",
+  "etabsAutoWindCode": "ASCE 7-16",
+  "gravity": {
+    "floorCoverKnM2": 1.5,
+    "partitionsKnM2": 2.0,
+    "residentialLiveKnM2": 2.0,
+    "roofLiveKnM2": 1.0,
+    "exteriorWallKnM": 6.5,
+    "roofParapetKnM": 2.5
+  },
+  "modifiers": {
+    "columnI": 0.70,
+    "columnJ": 1.00,
+    "beamI": 0.50,
+    "beamJ": 1.00,
+    "slabBendingM": 0.25,
+    "slabMembraneF": 1.00,
+    "wallBendingM": 0.35,
+    "wallMembraneF": 0.70,
+    "endLengthRigidZoneFactor": 0.50,
+    "rigidZoneOverColumns": true
+  },
+  "seismic": {
+    "r": 5.0,
+    "omega0": 3.0,
+    "cd": 4.5,
+    "importanceIe": 1.0,
+    "rho": 1.0,
+    "eccentricity": 0.05,
+    "dampingRatio": 0.05,
+    "ctAndX": "0.016; 0.9",
+    "minModalMassParticipation": 0.90,
+    "minRsToStaticBaseShearRatio": 0.85
+  },
+  "massSource": {
+    "deadFactor": 1.0,
+    "superDeadFactor": 1.0,
+    "liveFactor": 0.25
+  },
+  "drifts": {
+    "maxInelasticStoryDrift": 0.020,
+    "maxTorsionalIrregularityRatio": 1.20,
+    "extremeTorsionalIrregularityRatio": 1.40
+  },
+  "cities": {
+    "Cairo":      { "ss": 0.30, "s1": 0.10, "tL": 8.0, "siteClass": "D", "fa": 1.56, "fv": 2.40, "sdc": "C", "windSpeedMph": 74.0, "windExposure": "C" },
+    "Alexandria": { "ss": 0.25, "s1": 0.08, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 82.0, "windExposure": "C" },
+    "NewCapital": { "ss": 0.30, "s1": 0.10, "tL": 8.0, "siteClass": "C", "fa": 1.20, "fv": 1.70, "sdc": "B", "windSpeedMph": 74.0, "windExposure": "C" },
+    "Sinai":      { "ss": 0.50, "s1": 0.18, "tL": 8.0, "siteClass": "D", "fa": 1.40, "fv": 2.08, "sdc": "D", "windSpeedMph": 85.0, "windExposure": "C" }
+  }
+}

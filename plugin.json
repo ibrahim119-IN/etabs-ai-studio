@@ -1,0 +1,16 @@
+{
+  "name": "etabs-ai-studio",
+  "version": "1.0.0",
+  "description": "Universal C# (.NET 8) MCP Server & AI Structural Engineering Studio for CSI ETABS 20-23 — automatic DXF topology cleaning, Gate 0 verification, Rigid Zone Over Columns, SBC/ACI/ECP code loading, and 10-point QA auditing.",
+  "author": {
+    "name": "ETABS AI Studio Contributors"
+  },
+  "license": "MIT",
+  "skills": [
+    "skills/etabs-structural-workflow"
+  ],
+  "rules": [
+    "rules/AGENTS.md"
+  ],
+  "mcpServers": "mcp_config.json"
+}

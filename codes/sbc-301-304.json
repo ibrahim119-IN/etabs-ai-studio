@@ -1,0 +1,64 @@
+{
+  "id": "sbc-301-304",
+  "name": "Saudi Building Code (SBC 301-18 Loading / SBC 304-18 Concrete)",
+  "country": "Saudi Arabia",
+  "etabsConcreteDesignCode": "ACI 318-14",
+  "etabsAutoSeismicCode": "ASCE 7-16",
+  "etabsAutoWindCode": "ASCE 7-16",
+  "gravity": {
+    "floorCoverKnM2": 2.0,
+    "partitionsKnM2": 2.0,
+    "residentialLiveKnM2": 2.0,
+    "roofLiveKnM2": 1.0,
+    "exteriorWallKnM": 7.0,
+    "roofParapetKnM": 2.5
+  },
+  "modifiers": {
+    "columnI": 0.70,
+    "columnJ": 1.00,
+    "beamI": 0.35,
+    "beamJ": 1.00,
+    "slabBendingM": 0.25,
+    "slabMembraneF": 1.00,
+    "wallBendingM": 0.35,
+    "wallMembraneF": 0.70,
+    "endLengthRigidZoneFactor": 0.50,
+    "rigidZoneOverColumns": true
+  },
+  "seismic": {
+    "r": 3.0,
+    "omega0": 3.0,
+    "cd": 2.5,
+    "importanceIe": 1.0,
+    "rho": 1.0,
+    "eccentricity": 0.05,
+    "dampingRatio": 0.05,
+    "ctAndX": "0.016; 0.9",
+    "minModalMassParticipation": 0.90,
+    "minRsToStaticBaseShearRatio": 1.00
+  },
+  "massSource": {
+    "deadFactor": 1.0,
+    "superDeadFactor": 1.0,
+    "liveFactor": 0.25
+  },
+  "drifts": {
+    "maxInelasticStoryDrift": 0.020,
+    "maxTorsionalIrregularityRatio": 1.20,
+    "extremeTorsionalIrregularityRatio": 1.40
+  },
+  "cities": {
+    "Jeddah":  { "ss": 0.25, "s1": 0.08, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 94.0,  "windExposure": "C" },
+    "Makkah":  { "ss": 0.26, "s1": 0.09, "tL": 8.0, "siteClass": "D", "fa": 1.59, "fv": 2.40, "sdc": "B", "windSpeedMph": 94.0,  "windExposure": "C" },
+    "Madinah": { "ss": 0.20, "s1": 0.07, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 96.0,  "windExposure": "C" },
+    "Riyadh":  { "ss": 0.10, "s1": 0.04, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "A", "windSpeedMph": 100.0, "windExposure": "C" },
+    "Dammam":  { "ss": 0.14, "s1": 0.06, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 102.0, "windExposure": "C" },
+    "Khobar":  { "ss": 0.15, "s1": 0.06, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 102.0, "windExposure": "C" },
+    "Taif":    { "ss": 0.24, "s1": 0.08, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 94.0,  "windExposure": "C" },
+    "Yanbu":   { "ss": 0.28, "s1": 0.09, "tL": 8.0, "siteClass": "D", "fa": 1.58, "fv": 2.40, "sdc": "B", "windSpeedMph": 96.0,  "windExposure": "C" },
+    "Abha":    { "ss": 0.32, "s1": 0.10, "tL": 8.0, "siteClass": "D", "fa": 1.54, "fv": 2.40, "sdc": "C", "windSpeedMph": 98.0,  "windExposure": "C" },
+    "Jazan":   { "ss": 0.45, "s1": 0.14, "tL": 8.0, "siteClass": "D", "fa": 1.44, "fv": 2.24, "sdc": "C", "windSpeedMph": 98.0,  "windExposure": "C" },
+    "Tabuk":   { "ss": 0.42, "s1": 0.14, "tL": 8.0, "siteClass": "D", "fa": 1.46, "fv": 2.24, "sdc": "C", "windSpeedMph": 100.0, "windExposure": "C" },
+    "NEOM":    { "ss": 0.55, "s1": 0.18, "tL": 8.0, "siteClass": "D", "fa": 1.36, "fv": 2.08, "sdc": "D", "windSpeedMph": 100.0, "windExposure": "C" }
+  }
+}

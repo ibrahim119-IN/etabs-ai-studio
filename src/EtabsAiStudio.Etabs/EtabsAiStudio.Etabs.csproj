@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <!-- Auto-detect installed ETABS version at build time; runtime AssemblyLoadContext also probes dynamically -->
+    <EtabsDllPath Condition="'$(EtabsDllPath)' == '' and Exists('C:\Program Files\Computers and Structures\ETABS 23\ETABSv1.dll')">C:\Program Files\Computers and Structures\ETABS 23\ETABSv1.dll</EtabsDllPath>
+    <EtabsDllPath Condition="'$(EtabsDllPath)' == '' and Exists('C:\Program Files\Computers and Structures\ETABS 22\ETABSv1.dll')">C:\Program Files\Computers and Structures\ETABS 22\ETABSv1.dll</EtabsDllPath>
+    <EtabsDllPath Condition="'$(EtabsDllPath)' == '' and Exists('C:\Program Files\Computers and Structures\ETABS 21\ETABSv1.dll')">C:\Program Files\Computers and Structures\ETABS 21\ETABSv1.dll</EtabsDllPath>
+    <EtabsDllPath Condition="'$(EtabsDllPath)' == '' and Exists('C:\Program Files\Computers and Structures\ETABS 20\ETABSv1.dll')">C:\Program Files\Computers and Structures\ETABS 20\ETABSv1.dll</EtabsDllPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EtabsAiStudio.Core\EtabsAiStudio.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(EtabsDllPath)' != ''">
+    <Reference Include="ETABSv1">
+      <HintPath>$(EtabsDllPath)</HintPath>
+      <Private>false</Private>
+      <EmbedInteropTypes>false</EmbedInteropTypes>
+    </Reference>
+  </ItemGroup>
+</Project>

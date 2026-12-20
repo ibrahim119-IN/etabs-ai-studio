@@ -1,0 +1,112 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using EtabsAiStudio.Etabs;
+
+namespace EtabsAiStudio.Mcp;
+
+public static class Program
+{
+    public static async Task<int> Main(string[] args)
+    {
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        Console.InputEncoding = utf8NoBom;
+        Console.OutputEncoding = utf8NoBom;
+        EtabsResolver.Register();
+
+        // Default mode (no args or --mcp): Universal MCP JSON-RPC 2.0 stdio server!
+        if (args.Length == 0 || args[0] is "--mcp" or "mcp")
+        {
+            await McpServer.RunStdioAsync(Console.In, Console.Out);
+            return 0;
+        }
+
+        string cmd = args[0].ToLowerInvariant();
+        try
+        {
+            switch (cmd)
+            {
+                case "status":
+                    PrintJson(ToolHandlers.HandleEtabsStatus());
+                    return 0;
+
+                case "list-codes":
+                    PrintJson(ToolHandlers.HandleCodeListPacks());
+                    return 0;
+
+                case "call":
+                {
+                    if (args.Length < 2) { Console.Error.WriteLine("Usage: etabs-ai-mcp call <tool_name> <json_args_or_@file>"); return 2; }
+                    string toolName = args[1];
+                    string jsonArg = args.Length >= 3 ? args[2] : "{}";
+                    if (jsonArg.StartsWith("@")) jsonArg = File.ReadAllText(jsonArg[1..]);
+                    var argObj = JsonNode.Parse(jsonArg)?.AsObject() ?? new JsonObject();
+                    PrintJson(ToolHandlers.ExecuteTool(toolName, argObj));
+                    return 0;
+                }
+
+                case "audit-edb":
+                {
+                    if (args.Length < 2) { Console.Error.WriteLine("Usage: etabs-ai-mcp audit-edb <model.edb> [codePackId] [city] [outReportDir]"); return 2; }
+                    string edb = args[1];
+                    string codePack = args.Length >= 3 ? args[2] : "sbc-301-304";
+                    string city = args.Length >= 4 ? args[3] : "Jeddah";
+                    string outDir = args.Length >= 5 ? args[4] : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(edb))!, "etabs_qa_report");
+                    Directory.CreateDirectory(outDir);
+                    string auditJson = Path.Combine(outDir, "qa_audit.json");
+
+                    var auditRes = ToolHandlers.HandleEtabsRunAndAudit(new JsonObject
+                    {
+                        ["edbPath"] = edb,
+                        ["codePackId"] = codePack,
+                        ["city"] = city,
+                        ["runAnalysisAndDesign"] = true,
+                        ["autoScaleResponseSpectrum"] = true,
+                        ["outputAuditJsonPath"] = auditJson
+                    });
+                    var repRes = ToolHandlers.HandleEtabsGenerateReport(new JsonObject
+                    {
+                        ["auditJsonPath"] = auditJson,
+                        ["outputDir"] = outDir
+                    });
+                    PrintJson(new JsonObject { ["audit"] = auditRes, ["reports"] = repRes });
+                    return 0;
+                }
+
+                case "--help":
+                case "-h":
+                case "help":
+                    PrintHelp();
+                    return 0;
+
+                default:
+                    Console.Error.WriteLine($"Unknown command: {cmd}");
+                    PrintHelp();
+                    return 2;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"ERROR: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static void PrintJson(JsonNode node)
+        => Console.WriteLine(node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+
+    private static void PrintHelp()
+    {
+        Console.WriteLine("""
+ETABS AI Studio (v1.0.0) — Universal C# (.NET 8) MCP Server & Structural QA Engine for CSI ETABS 20-23
+
+USAGE:
+  etabs-ai-mcp                      Start MCP JSON-RPC 2.0 stdio server (Antigravity / Claude / Cursor / Codex)
+  etabs-ai-mcp status               Check installed ETABS versions, live instance, and available code packs
+  etabs-ai-mcp list-codes           List all building code packs (SBC, ACI/ASCE, ECP) and city presets
+  etabs-ai-mcp call <tool> <json>   Invoke any MCP tool directly from CLI (pass @file.json for file input)
+  etabs-ai-mcp audit-edb <file.edb> [codePackId] [city] [outDir]
+                                    Run full 10-point QA & building-code audit on an existing ETABS model
+""");
+    }
+}
