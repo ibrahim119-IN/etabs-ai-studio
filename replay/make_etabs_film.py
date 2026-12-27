@@ -274,7 +274,7 @@ def parse_location_xy(loc_str):
 
 
 class EtabsFilm:
-    def __init__(self, events, spec, audit_before, audit_after, plan_imgs):
+    def __init__(self, events, spec, audit_before, audit_after, plan_imgs, chapter_durations=None):
         self.events = events
         self.spec = spec or {}
         self.a1 = audit_before or {}
@@ -328,14 +328,16 @@ class EtabsFilm:
                 except Exception:
                     pass
 
-        # Chapter durations (total ~72s, crisp editorial pacing)
+        # Chapter durations (customizable via --chapter-durations to lock 1:1 with voiceover audio!)
+        default_durs = [5.5, 7.5, 25.0, 11.5, 12.0, 9.5]
+        durs = list(chapter_durations) if (chapter_durations and len(chapter_durations) == 6) else default_durs
         self.chapters = [
-            (1, "Title & Live Execution Proof", 5.5,  self.render_ch1),
-            (2, "Engineering Rules & Gate 0",   7.5,  self.render_ch2),
-            (3, "Multi-Story CSI ETABS Build",  25.0, self.render_ch3),
-            (4, "Pass 1 Analysis & QA Catch",   11.5, self.render_ch4),
-            (5, "Approved Upgrade & Pass 2",    12.0, self.render_ch5),
-            (6, "10-Point QA Scorecard",        9.5,  self.render_ch6),
+            (1, "Title & Live Execution Proof", durs[0], self.render_ch1),
+            (2, "Engineering Rules & Gate 0",   durs[1], self.render_ch2),
+            (3, "Multi-Story CSI ETABS Build",  durs[2], self.render_ch3),
+            (4, "Pass 1 Analysis & QA Catch",   durs[3], self.render_ch4),
+            (5, "Approved Upgrade & Pass 2",    durs[4], self.render_ch5),
+            (6, "10-Point QA Scorecard",        durs[5], self.render_ch6),
         ]
 
     # ------------------------------------------------------------------ Chrome
@@ -362,10 +364,6 @@ class EtabsFilm:
     def draw_plan_geometry(self, img, d, box, story_name, visible_events, highlight_coords=None, highlight_col=RED, upgrade_ids=None, pulse=0.0):
         to_px, scale = make_mapper(self.bounds, box, pad=44)
 
-        # Draw translucent slabs on RGBA overlay first
-        overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        od = ImageDraw.Draw(overlay)
-
         # Grids (always faint structural context)
         for ge in self.grid_events:
             g = ge.get("geom", {})
@@ -373,21 +371,27 @@ class EtabsFilm:
                 p0 = to_px(*g["p0"]); p1 = to_px(*g["p1"])
                 d.line([p0, p1], fill=rgb("#e2e8f0"), width=1)
 
-        # Slabs & openings
-        for ev in visible_events:
-            k = ev.get("kind")
-            g = ev.get("geom", {})
-            if k == "slab" and g.get("type") == "polygon":
-                pts = [to_px(p[0], p[1]) for p in g.get("pts", [])]
-                if len(pts) >= 3:
-                    od.polygon(pts, fill=(8, 145, 178, 34), outline=(8, 145, 178, 115))
-            elif k == "opening" and g.get("type") == "polygon":
-                pts = [to_px(p[0], p[1]) for p in g.get("pts", [])]
-                if len(pts) >= 3:
-                    od.polygon(pts, fill=(220, 38, 38, 45), outline=(220, 38, 38, 180))
-
-        img.paste(Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB"))
-        d = ImageDraw.Draw(img)
+        # Draw translucent slabs on cropped RGBA box only (4x faster than full-frame alpha_composite!)
+        has_areas = any(ev.get("kind") in ("slab", "opening") for ev in visible_events)
+        if has_areas:
+            bx0, by0, bx1, by1 = [int(v) for v in box]
+            bw, bh = max(1, bx1 - bx0), max(1, by1 - by0)
+            overlay = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+            od = ImageDraw.Draw(overlay)
+            for ev in visible_events:
+                k = ev.get("kind")
+                g = ev.get("geom", {})
+                if k == "slab" and g.get("type") == "polygon":
+                    pts = [(p[0] - bx0, p[1] - by0) for p in (to_px(q[0], q[1]) for q in g.get("pts", []))]
+                    if len(pts) >= 3:
+                        od.polygon(pts, fill=(8, 145, 178, 34), outline=(8, 145, 178, 115))
+                elif k == "opening" and g.get("type") == "polygon":
+                    pts = [(p[0] - bx0, p[1] - by0) for p in (to_px(q[0], q[1]) for q in g.get("pts", []))]
+                    if len(pts) >= 3:
+                        od.polygon(pts, fill=(220, 38, 38, 45), outline=(220, 38, 38, 180))
+            base_crop = img.crop((bx0, by0, bx1, by1)).convert("RGBA")
+            img.paste(Image.alpha_composite(base_crop, overlay).convert("RGB"), (bx0, by0))
+            d = ImageDraw.Draw(img)
 
         # Beams & Walls
         for ev in visible_events:
@@ -477,10 +481,14 @@ class EtabsFilm:
         img, d = self.base_frame(1, "Title & Live Execution Proof", gprog)
         a_in = ease_out(min(1.0, t / 0.9))
 
-        # Subtle right-side structural wireframe preview
+        # Subtle right-side structural wireframe preview (gently cycles stories during longer narrated intros)
         bg_box = (1120, 110, 1860, 740)
         rrect(d, bg_box, radius=18, fill=CARD, outline=LINE_SOFT, width=2)
-        preview_story = self.stories[1] if len(self.stories) > 1 else self.stories[0]
+        if dur > 9.0 and len(self.stories) > 1:
+            p_idx = min(len(self.stories) - 1, int((t / max(0.1, dur)) * len(self.stories)))
+            preview_story = self.stories[p_idx]
+        else:
+            preview_story = self.stories[1] if len(self.stories) > 1 else self.stories[0]
         d, _ = self.draw_plan_geometry(img, d, bg_box, preview_story, self.story_events.get(preview_story, []))
         pill(d, bg_box[0] + 20, bg_box[1] + 18, f"LIVE LOGGED GEOMETRY · {preview_story}", "#eff6ff", BLUE, size=13, px=12, py=5)
 
@@ -585,10 +593,12 @@ class EtabsFilm:
         txt(d, (rx + 195, 122), "10 Mathematical Topology Invariants", 22, "b", INK, anchor="lm")
 
         checks = self.gate0_checks[:10]
+        step_t = max(0.38, (dur * 0.68) / max(1, len(checks)))
+        start_g0 = min(1.2, dur * 0.14)
         passed_so_far = 0
         cy = 176
         for i, ch in enumerate(checks):
-            reveal_t = 0.6 + i * 0.42
+            reveal_t = start_g0 + i * step_t
             shown = t >= reveal_t
             is_pass = ch.get("action") == "check_pass"
             if shown and is_pass:
@@ -607,7 +617,7 @@ class EtabsFilm:
             cy += 76
 
         # Gate 0 footer status
-        all_shown = t >= 0.6 + len(checks) * 0.42
+        all_shown = t >= start_g0 + len(checks) * step_t
         rrect(d, (rx + 26, 944, 1838, 988), radius=10, fill=GREEN if all_shown else "#f1f5f9")
         txt(d, (rx + 46, 966),
             f"GATE 0 VERDICT: {passed_so_far} / {len(checks)} INVARIANTS PASSED — CLEARED FOR CSI ETABS BUILD" if all_shown
@@ -919,7 +929,7 @@ class EtabsFilm:
         txt(d, (372, 109), f"{len(self.mod_events)} Columns Upgraded Live in {self.etabs_ver}", 18, "b", INK, anchor="lm")
 
         n_mods = len(self.mod_events)
-        rev_mods = max(1, int(round(n_mods * ease(min(1.0, t / 4.2))))) if n_mods else 0
+        rev_mods = max(1, int(round(n_mods * ease(min(1.0, t / max(3.5, dur * 0.55)))))) if n_mods else 0
         shown_mods = self.mod_events[:rev_mods]
         up_ids = {m.get("id") for m in shown_mods}
         up_coords = []
@@ -1107,7 +1117,7 @@ class EtabsFilm:
             print(f"Saved still: {out_p}")
         return paths
 
-    def render_mp4(self, out_mp4):
+    def render_mp4(self, out_mp4, audio_path=None):
         os.makedirs(os.path.dirname(os.path.abspath(out_mp4)), exist_ok=True)
         ff = find_ffmpeg()
         total = self.total_duration()
@@ -1117,11 +1127,16 @@ class EtabsFilm:
             "-f", "rawvideo", "-vcodec", "rawvideo",
             "-s", f"{W}x{H}", "-pix_fmt", "rgb24", "-r", str(FPS),
             "-i", "-",
+        ]
+        if audio_path and os.path.exists(audio_path):
+            cmd.extend(["-i", audio_path, "-map", "0:v:0", "-map", "1:a:0",
+                        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-shortest"])
+        cmd.extend([
             "-c:v", "libx264", "-preset", "medium", "-crf", "18",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart",
             out_mp4
-        ]
-        print(f"Rendering {total_frames} frames ({total:.1f}s @ {FPS}fps) -> {out_mp4} ...")
+        ])
+        print(f"Rendering {total_frames} frames ({total:.2f}s @ {FPS}fps{', with audio' if audio_path else ''}) -> {out_mp4} ...")
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
         try:
             for fi in range(total_frames):
@@ -1146,6 +1161,8 @@ def main():
     ap.add_argument("--audit-after", default=None, help="Optional Pass 2 qa_audit JSON after etabs_update_sections")
     ap.add_argument("--plan-dir", default=None, help="Optional directory containing plan_renders/*.png")
     ap.add_argument("--out", default=None, help="Output 1080p MP4 path")
+    ap.add_argument("--audio", default=None, help="Optional voiceover audio track (.wav/.mp3) to mux into output MP4")
+    ap.add_argument("--chapter-durations", default=None, help="Optional 6 comma-separated seconds (ch1..ch6) for exact audio sync")
     ap.add_argument("--stills", default=None, help="Comma-separated chapter:sec list e.g. 1:3.0,2:5.5,3:14.0,4:7.5,5:7.5,6:5.5")
     ap.add_argument("--stills-dir", default="stills", help="Directory for preview stills")
     args = ap.parse_args()
@@ -1155,12 +1172,13 @@ def main():
     a1 = load_json(args.audit_before)
     a2 = load_json(args.audit_after) if args.audit_after else None
     plan_imgs = sorted(glob.glob(os.path.join(args.plan_dir, "*.png"))) if args.plan_dir and os.path.isdir(args.plan_dir) else []
+    ch_durs = [float(x.strip()) for x in args.chapter_durations.split(",")] if args.chapter_durations else None
 
-    film = EtabsFilm(events, spec, a1, a2, plan_imgs)
+    film = EtabsFilm(events, spec, a1, a2, plan_imgs, chapter_durations=ch_durs)
     if args.stills:
         film.export_stills(args.stills, args.stills_dir)
     if args.out:
-        film.render_mp4(args.out)
+        film.render_mp4(args.out, audio_path=args.audio)
 
 
 if __name__ == "__main__":
