@@ -10,6 +10,9 @@ public sealed class StoryDxfInput
     public string DxfPath { get; set; } = "";
     public bool IsTieBeamLevel { get; set; }
     public bool IsRoof { get; set; }
+    public double? LiveLoadKnM2 { get; set; }
+    public double? FloorCoverKnM2 { get; set; }
+    public double? PartitionsKnM2 { get; set; }
     public Dictionary<string, string>? LayerOverrides { get; set; }
 }
 
@@ -305,6 +308,9 @@ public static class AutoTopologyEngine
                 HeightM = inp.HeightM,
                 ElevationM = curElev,
                 IsRoof = inp.IsRoof || s == nStories - 1,
+                LiveLoadKnM2 = inp.LiveLoadKnM2,
+                FloorCoverKnM2 = inp.FloorCoverKnM2,
+                PartitionsKnM2 = inp.PartitionsKnM2,
                 SourceDxf = Path.GetFullPath(inp.DxfPath),
                 ColumnsBelow = belowMasterCols.Select(c => ToColumnSpec(c, isPlanted: false)).ToList(),
                 LevelColumns = levelMasterCols.Select(c => ToColumnSpec(c, isPlanted: !belowIdSet.Contains(c.Id))).ToList()

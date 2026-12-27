@@ -65,7 +65,7 @@ Run:
 Confirm and report back to the engineer:
 - Which CSI ETABS version was detected (`ETABS 20 / 21 / 22 / 23`),
 - Which building code packs are ready (`sbc-301-304`, `aci-318-19-asce-7-22`, `ecp-203-201`),
-- Which AI client(s) were configured and whether a quick restart/reload is needed to activate the 9 MCP tools.
+- Which AI client(s) were configured and whether a quick restart/reload is needed to activate the 10 MCP tools.
 
 ---
 

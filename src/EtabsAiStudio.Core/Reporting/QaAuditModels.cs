@@ -8,7 +8,14 @@ public sealed class EtabsQaAuditReport
     public string CodePackId { get; set; } = "";
     public string CodePackName { get; set; } = "";
     public string City { get; set; } = "";
+    /// <summary>True ONLY when BOTH Analysis checks AND Concrete Design checks pass with zero failures.</summary>
     public bool OverallPassed { get; set; }
+    /// <summary>True when geometry integrity, zero analysis errors, modal mass >= 90%, RS scaling, and story drifts all pass.</summary>
+    public bool AnalysisPassed { get; set; }
+    /// <summary>True when Concrete Column, Beam, and Punching Shear designs all pass with zero failures.</summary>
+    public bool DesignPassed { get; set; }
+    /// <summary>Explicit human-readable status: PASS | ANALYSIS PASS / DESIGN REVIEW REQUIRED | FAIL.</summary>
+    public string OverallStatus { get; set; } = "REVIEW REQUIRED";
 
     public ModelGeometryAudit Geometry { get; set; } = new();
     public List<string> AnalysisMessages { get; set; } = new();
@@ -24,6 +31,7 @@ public sealed class EtabsQaAuditReport
 
     public FrameDesignAudit BeamDesign { get; set; } = new();
     public FrameDesignAudit ColumnDesign { get; set; } = new();
+    public PunchingShearAudit PunchingShear { get; set; } = new();
     public List<string> Recommendations { get; set; } = new();
 }
 
@@ -34,11 +42,31 @@ public sealed class ModelGeometryAudit
     public int BeamCount { get; set; }
     public int SlabCount { get; set; }
     public int WallCount { get; set; }
+    public int OpeningCount { get; set; }
     public int RigidArmStubCount { get; set; }
     public int ShortBeamUnder70CmCount { get; set; }
     public bool RigidZoneOverColumnsEnabled { get; set; }
+    public bool FrameAutoMeshEnabled { get; set; }
+    public bool PDeltaEnabled { get; set; }
     public double EndLengthRigidZoneFactor { get; set; }
     public List<string> Findings { get; set; } = new();
+}
+
+public sealed class PunchingShearAudit
+{
+    public int Total { get; set; }
+    public int Passed { get; set; }
+    public int Failed { get; set; }
+    public double MaxRatio { get; set; }
+    public List<PunchingShearFailure> Failures { get; set; } = new();
+}
+
+public sealed class PunchingShearFailure
+{
+    public string Story { get; set; } = "";
+    public string PointName { get; set; } = "";
+    public double Ratio { get; set; }
+    public string Status { get; set; } = "";
 }
 
 public sealed class ModalAuditResult

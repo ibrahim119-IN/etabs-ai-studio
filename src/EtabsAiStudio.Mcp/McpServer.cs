@@ -5,14 +5,14 @@ using System.Text.Json.Nodes;
 namespace EtabsAiStudio.Mcp;
 
 /// <summary>
-/// Universal Model Context Protocol (MCP) JSON-RPC 2.0 stdio server.
+/// Universal Model Context Protocol (MCP) JSON-RPC 2.0 stdio server (v2.0.0).
 /// Works seamlessly with Antigravity, Claude Desktop/Code, Cursor, Windsurf, Codex, and Gemini CLI.
 /// Supports protocol versions 2024-11-05 and 2025-03-26.
 /// </summary>
 public sealed class McpServer
 {
     public const string ServerName = "etabs-ai-studio";
-    public const string ServerVersion = "1.0.0";
+    public const string ServerVersion = "2.0.0";
 
     public static async Task RunStdioAsync(TextReader input, TextWriter output)
     {
@@ -91,7 +91,7 @@ public sealed class McpServer
                 ["name"] = ServerName,
                 ["version"] = ServerVersion
             },
-            ["instructions"] = "ETABS AI Studio: ALWAYS follow the 4-stage workflow: (1) dxf_inspect_layers -> (2) dxf_build_clean_spec (Gate 0 MUST pass + inspect rendered PNGs) -> (3) etabs_build_model + etabs_apply_code_loads -> (4) etabs_run_and_audit + etabs_generate_report. Never skip Gate 0 or split continuous girders."
+            ["instructions"] = "ETABS AI Studio v2.0.0: ALWAYS follow the 4-stage workflow: (1) dxf_inspect_layers -> (2) dxf_build_clean_spec (Gate 0 MUST pass + inspect rendered PNGs) -> (3) etabs_build_model + etabs_apply_code_loads -> (4) etabs_run_and_audit + (optional engineer-approved etabs_update_sections -> re-audit) + etabs_generate_report. Pass optional eventLogPath to stream live build-events/1 replay logs. Never skip Gate 0 or split continuous girders."
         };
     }
 
@@ -135,7 +135,7 @@ public sealed class McpServer
                 new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }),
 
             ToolDef("code_list_packs",
-                "List all available building code packs (SBC 301/304, ACI 318-19 / ASCE 7, ECP 203/201) with city seismic & wind presets.",
+                "List all available building code packs (SBC 301/304, ACI 318-19 / ASCE 7, ECP 203/201) with city seismic, wind & load combination presets.",
                 new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }),
 
             ToolDef("dxf_inspect_layers",
@@ -147,7 +147,7 @@ public sealed class McpServer
                 }, ["dxfPaths"])),
 
             ToolDef("dxf_build_clean_spec",
-                "Run the algorithmic AutoTopologyEngine across multi-story DXFs: unifies flush beam/column offsets, preserves continuous unbroken girder spans (0 RIGID_ARM, 0 mid-bay splits), verifies vertical plumbness & planted columns, runs blocking Gate 0 (10 invariants), saves model_spec.json, and renders high-res PNG floor plans.",
+                "Run the algorithmic AutoTopologyEngine across multi-story DXFs: unifies flush beam/column offsets, preserves continuous unbroken girder spans (0 RIGID_ARM, 0 mid-bay splits), verifies vertical plumbness & planted columns, runs blocking Gate 0 (10 invariants), saves model_spec.json, renders high-res PNG floor plans, and optionally streams live build-events/1 logs.",
                 ObjSchema(new Dictionary<string, JsonObject>
                 {
                     ["projectName"] = new JsonObject { ["type"] = "string" },
@@ -156,6 +156,8 @@ public sealed class McpServer
                     ["city"] = new JsonObject { ["type"] = "string", ["description"] = "City hazard preset (e.g., Jeddah, Riyadh, Madinah, Cairo, Dubai)." },
                     ["concreteFcuMpa"] = new JsonObject { ["type"] = "number", ["description"] = "Cube compressive strength fcu in MPa (e.g. 35 -> f'c=28 MPa)." },
                     ["rebarFyMpa"] = new JsonObject { ["type"] = "number", ["description"] = "Rebar yield strength fy in MPa (default 420)." },
+                    ["eventLogPath"] = new JsonObject { ["type"] = "string", ["description"] = "Optional .events.jsonl path for live build-events/1 replay recording." },
+                    ["resetEventLog"] = new JsonObject { ["type"] = "boolean", ["description"] = "Set true to start a fresh .events.jsonl file." },
                     ["stories"] = new JsonObject
                     {
                         ["type"] = "array",
@@ -169,7 +171,10 @@ public sealed class McpServer
                                 ["heightM"] = new JsonObject { ["type"] = "number" },
                                 ["dxfPath"] = new JsonObject { ["type"] = "string" },
                                 ["isTieBeamLevel"] = new JsonObject { ["type"] = "boolean" },
-                                ["isRoof"] = new JsonObject { ["type"] = "boolean" }
+                                ["isRoof"] = new JsonObject { ["type"] = "boolean" },
+                                ["liveLoadKnM2"] = new JsonObject { ["type"] = "number", ["description"] = "Optional per-story live load override (kN/m2)." },
+                                ["floorCoverKnM2"] = new JsonObject { ["type"] = "number", ["description"] = "Optional per-story floor finish override (kN/m2)." },
+                                ["partitionsKnM2"] = new JsonObject { ["type"] = "number", ["description"] = "Optional per-story partition SDL override (kN/m2)." }
                             },
                             ["required"] = new JsonArray("storyName", "heightM", "dxfPath")
                         }
@@ -181,31 +186,68 @@ public sealed class McpServer
                 ObjSchema(new Dictionary<string, JsonObject>
                 {
                     ["specPath"] = new JsonObject { ["type"] = "string" },
-                    ["minBeamLengthM"] = new JsonObject { ["type"] = "number" }
+                    ["minBeamLengthM"] = new JsonObject { ["type"] = "number" },
+                    ["eventLogPath"] = new JsonObject { ["type"] = "string" },
+                    ["resetEventLog"] = new JsonObject { ["type"] = "boolean" }
                 }, ["specPath"])),
 
             ToolDef("etabs_build_model",
-                "Build a Gate-0-verified model_spec.json in CSI ETABS with Rigid Zone Over Columns (Yes), End Length Offsets (Auto, RZ=0.50), CAD flush Insertion Points (NoTransform=Yes), continuous unbroken beams, secondary T-joint M33 releases, and Floor Auto-Mesh.",
+                "Build a Gate-0-verified model_spec.json in CSI ETABS with Rigid Zone Over Columns (Yes), End Length Offsets (Auto, RZ=0.50), CAD flush Insertion Points (NoTransform=Yes), continuous unbroken beams with Frame Auto Mesh (AtIntJoints+AtIntersect), secondary T-joint M33 releases, explicit Slab Openings, and Floor/Wall Auto-Mesh.",
                 ObjSchema(new Dictionary<string, JsonObject>
                 {
                     ["specPath"] = new JsonObject { ["type"] = "string" },
                     ["outputEdbPath"] = new JsonObject { ["type"] = "string" },
-                    ["keepEtabsOpen"] = new JsonObject { ["type"] = "boolean" }
+                    ["keepEtabsOpen"] = new JsonObject { ["type"] = "boolean" },
+                    ["eventLogPath"] = new JsonObject { ["type"] = "string" }
                 }, ["specPath", "outputEdbPath"])),
 
             ToolDef("etabs_apply_code_loads",
-                "Apply building code gravity loads, exact full/partial wall line loads, Mass Source, Auto Seismic (EQX/EQY), Response Spectrum (RS_X/RS_Y), Modal (64 modes), Auto Wind, Design Preferences, and ULS/SLS/Envelope combinations.",
+                "Apply building code gravity loads (with per-story overrides), exact full/partial wall line loads, Mass Source, Iterative P-Delta, dual ±Ecc Auto Seismic (EQX/EQX_M/EQY/EQY_M), Response Spectrum (RS_X/RS_Y), Modal (64 modes), Auto Wind, Design Preferences, and authentic code-pack ULS/SLS/Envelope combinations (SBC/ACI/ECP).",
                 ObjSchema(new Dictionary<string, JsonObject>
                 {
                     ["specPath"] = new JsonObject { ["type"] = "string" },
                     ["edbPath"] = new JsonObject { ["type"] = "string" },
                     ["codePackId"] = new JsonObject { ["type"] = "string" },
                     ["city"] = new JsonObject { ["type"] = "string" },
-                    ["keepEtabsOpen"] = new JsonObject { ["type"] = "boolean" }
+                    ["keepEtabsOpen"] = new JsonObject { ["type"] = "boolean" },
+                    ["eventLogPath"] = new JsonObject { ["type"] = "string" }
                 }, ["specPath", "edbPath"])),
 
+            ToolDef("etabs_update_sections",
+                "Apply engineer-approved concrete column or beam section upgrades inside CSI ETABS (creates new sections with RigidZone=Yes and code-pack cracked modifiers, reassigns target frame names or bulk old-section groups, saves safely, and logs live 'modified' events).",
+                ObjSchema(new Dictionary<string, JsonObject>
+                {
+                    ["edbPath"] = new JsonObject { ["type"] = "string", ["description"] = "Path to input .edb model (optional if already open)." },
+                    ["outputEdbPath"] = new JsonObject { ["type"] = "string", ["description"] = "Optional separate output .edb path so original model is preserved." },
+                    ["codePackId"] = new JsonObject { ["type"] = "string", ["description"] = "Code pack ID for cracked stiffness modifiers (default sbc-301-304)." },
+                    ["keepEtabsOpen"] = new JsonObject { ["type"] = "boolean" },
+                    ["eventLogPath"] = new JsonObject { ["type"] = "string" },
+                    ["upgrades"] = new JsonObject
+                    {
+                        ["type"] = "array",
+                        ["description"] = "List of section upgrade operations.",
+                        ["items"] = new JsonObject
+                        {
+                            ["type"] = "object",
+                            ["properties"] = new JsonObject
+                            {
+                                ["frameNames"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
+                                ["oldSectionName"] = new JsonObject { ["type"] = "string" },
+                                ["storyFilter"] = new JsonObject { ["type"] = "string" },
+                                ["newSectionName"] = new JsonObject { ["type"] = "string" },
+                                ["widthM"] = new JsonObject { ["type"] = "number" },
+                                ["depthM"] = new JsonObject { ["type"] = "number" },
+                                ["isCircular"] = new JsonObject { ["type"] = "boolean" },
+                                ["isColumn"] = new JsonObject { ["type"] = "boolean" },
+                                ["concreteMaterial"] = new JsonObject { ["type"] = "string" }
+                            },
+                            ["required"] = new JsonArray("newSectionName")
+                        }
+                    }
+                }, ["upgrades"])),
+
             ToolDef("etabs_run_and_audit",
-                "Run full ETABS analysis (auto-escalating Modal modes to >=90% mass and auto-scaling RS_X/RS_Y to 100% static base shear), run Concrete Frame Design, and perform a 10-point Engineering QA Audit. Works on newly built OR any existing .edb model.",
+                "Run full ETABS analysis (auto-escalating Modal modes to >=90% mass and auto-scaling RS_X/RS_Y to static base shear), run Concrete Frame Design, and perform a 10-point Engineering QA Audit with strict separate AnalysisPassed vs DesignPassed verdicts, accurate Cd/Ie drifts, torsional irregularity, punching shear, and planted column load transfer.",
                 ObjSchema(new Dictionary<string, JsonObject>
                 {
                     ["edbPath"] = new JsonObject { ["type"] = "string", ["description"] = "Path to .edb model (optional if auditing currently open ETABS model)." },
@@ -215,7 +257,9 @@ public sealed class McpServer
                     ["runAnalysisAndDesign"] = new JsonObject { ["type"] = "boolean" },
                     ["autoScaleResponseSpectrum"] = new JsonObject { ["type"] = "boolean" },
                     ["outputAuditJsonPath"] = new JsonObject { ["type"] = "string" },
-                    ["keepEtabsOpen"] = new JsonObject { ["type"] = "boolean" }
+                    ["keepEtabsOpen"] = new JsonObject { ["type"] = "boolean" },
+                    ["eventLogPath"] = new JsonObject { ["type"] = "string" },
+                    ["finishEventLog"] = new JsonObject { ["type"] = "boolean" }
                 }, Array.Empty<string>())),
 
             ToolDef("etabs_generate_report",

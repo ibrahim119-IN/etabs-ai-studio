@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-  Builds ETABS AI Studio (C# .NET 8, win-x64) into dist/etabs-ai-mcp.exe,
+  Builds ETABS AI Studio v2.0.0 (C# .NET 8, win-x64) into dist/etabs-ai-mcp.exe,
   optionally packages a standalone self-contained release zip for non-programmer engineers,
   and optionally installs it into Antigravity, Claude Desktop, Cursor, Windsurf, Codex, or Gemini CLI.
 #>
 param(
     [switch]$SelfContained,
     [switch]$PackageReleaseZip,
-    [string]$Version = "1.0.0",
+    [string]$Version = "2.0.0",
+    [string]$ReleaseDir = "",
     [switch]$InstallAntigravity,
     [switch]$InstallClaudeDesktop,
     [switch]$AutoSetupAllClients,
@@ -20,7 +21,7 @@ Set-Location $root
 
 if ($PackageReleaseZip) { $SelfContained = $true }
 
-Write-Host "=== 1. BUILDING & TESTING ETABS AI STUDIO (C# .NET 8 / win-x64) ===" -ForegroundColor Cyan
+Write-Host "=== 1. BUILDING & TESTING ETABS AI STUDIO v$Version (C# .NET 8 / win-x64) ===" -ForegroundColor Cyan
 if (-not $SkipTests) {
     dotnet test --nologo -c Release
     if ($LASTEXITCODE -ne 0) { throw "Unit tests failed! Aborting install." }
@@ -66,7 +67,7 @@ if ($LASTEXITCODE -ne 0) { throw "Published executable smoke test failed!" }
 
 if ($PackageReleaseZip) {
     Write-Host "`n=== 3. PACKAGING STANDALONE RELEASE ZIP ===" -ForegroundColor Cyan
-    $releaseRoot = Join-Path $root "release"
+    $releaseRoot = if ([string]::IsNullOrWhiteSpace($ReleaseDir)) { Join-Path $root "release" } else { $ReleaseDir }
     $stageDir = Join-Path $releaseRoot "etabs-ai-studio"
     $zipPath = Join-Path $releaseRoot "etabs-ai-studio-v$Version-win-x64.zip"
 
@@ -74,11 +75,13 @@ if ($PackageReleaseZip) {
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-    foreach ($f in @("Setup-ETABS-AI.bat", "AI_SETUP.md", "README.md", "LICENSE", "plugin.json", "mcp_config.json", "gemini-extension.json")) {
-        Copy-Item -Force (Join-Path $root $f) $stageDir
+    foreach ($f in @("Setup-ETABS-AI.bat", "AI_SETUP.md", "README.md", "CHANGELOG.md", "LICENSE", "plugin.json", "mcp_config.json", "gemini-extension.json")) {
+        $srcF = Join-Path $root $f
+        if (Test-Path $srcF) { Copy-Item -Force $srcF $stageDir }
     }
-    foreach ($d in @(".claude-plugin", "rules", "skills", "dist")) {
-        Copy-Item -Recurse -Force (Join-Path $root $d) (Join-Path $stageDir $d)
+    foreach ($d in @(".claude-plugin", "assets", "replay", "rules", "skills", "dist")) {
+        $srcD = Join-Path $root $d
+        if (Test-Path $srcD) { Copy-Item -Recurse -Force $srcD (Join-Path $stageDir $d) }
     }
 
     Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal

@@ -4,7 +4,7 @@ namespace EtabsAiStudio.Core.Models;
 
 public sealed class StructuralModelSpec
 {
-    public string SchemaVersion { get; set; } = "1.0.0";
+    public string SchemaVersion { get; set; } = "2.0.0";
     public string ProjectName { get; set; } = "Untitled_Structure";
     public string Units { get; set; } = "kN_m_C";
     public string CodePackId { get; set; } = "sbc-301-304";
@@ -34,6 +34,12 @@ public sealed class StorySpec
     public double ElevationM { get; set; }
     public string? DiaphragmName { get; set; }
     public bool IsRoof { get; set; }
+    /// <summary>Optional per-story live load override in kN/m2 (e.g., 4.8 retail, 2.5 office/parking).</summary>
+    public double? LiveLoadKnM2 { get; set; }
+    /// <summary>Optional per-story floor cover override in kN/m2.</summary>
+    public double? FloorCoverKnM2 { get; set; }
+    /// <summary>Optional per-story partition load override in kN/m2.</summary>
+    public double? PartitionsKnM2 { get; set; }
     public bool HasSlabs => Slabs.Count > 0;
     public string SourceDxf { get; set; } = "";
 
@@ -103,7 +109,18 @@ public sealed class SlabSpec
     public string SlabKind { get; set; } = "WaffleXY";
     public double ThicknessM { get; set; } = 0.40;
     public double AreaM2 { get; set; }
+    /// <summary>Optional ribbed/waffle (hordi) geometry parameters; defaults to 8cm topping, 15cm ribs @ 55cm.</summary>
+    public RibbedSlabParams? Ribs { get; set; }
     public List<double[]> Points { get; set; } = new();
+}
+
+public sealed class RibbedSlabParams
+{
+    public double ToppingM { get; set; } = 0.08;
+    public double RibWidthTopM { get; set; } = 0.15;
+    public double RibWidthBotM { get; set; } = 0.15;
+    public double RibSpacingM { get; set; } = 0.55;
+    public double RibSpacing2M { get; set; } = 0.55;
 }
 
 public sealed class ShearWallSpec

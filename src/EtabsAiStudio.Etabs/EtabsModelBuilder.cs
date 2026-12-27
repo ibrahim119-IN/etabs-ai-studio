@@ -2,6 +2,7 @@ using System.Globalization;
 using ETABSv1;
 using EtabsAiStudio.Core.Codes;
 using EtabsAiStudio.Core.Models;
+using EtabsAiStudio.Core.Replay;
 using EtabsAiStudio.Core.Validation;
 
 namespace EtabsAiStudio.Etabs;
@@ -15,9 +16,12 @@ public sealed class EtabsBuildResult
     public int BeamsCreated { get; set; }
     public int SecondaryTReleasesApplied { get; set; }
     public int SlabsCreated { get; set; }
+    public int OpeningsCreated { get; set; }
     public int WallsCreated { get; set; }
     public int BaseSupportsFixed { get; set; }
     public bool RigidZoneOverColumnsEnabled { get; set; }
+    public bool FrameAutoMeshEnabled { get; set; }
+    public bool WallAutoMeshEnabled { get; set; }
     public double EndLengthRigidZoneFactor { get; set; }
     public List<string> Warnings { get; set; } = new();
 }
@@ -27,7 +31,8 @@ public sealed class EtabsBuildResult
 /// - Canonical grid lines & stories
 /// - Code-pack materials & cracked modifiers (with RigidZone=Yes Over Columns & Beam J=1.0)
 /// - Plumb columns with visual CAD flush-face Insertion Points (StiffTransform=false)
-/// - 100% continuous unbroken beams (ZERO RIGID_ARM, ZERO mid-bay splits) + secondary T-joint M33 releases
+/// - 100% continuous unbroken beams (ZERO RIGID_ARM, ZERO mid-bay splits) + Frame Auto Mesh + secondary T-joint M33 releases
+/// - Configurable Ribbed/Waffle slabs, explicit Slab Openings (Opening=True), Shear Wall Auto-Mesh
 /// - Automatic End Length Offsets (Auto, RZ=0.50) & Floor Auto-Mesh (Auto Cookie Cut, 0.80m)
 /// </summary>
 public static class EtabsModelBuilder
@@ -36,7 +41,8 @@ public static class EtabsModelBuilder
         EtabsSession session,
         StructuralModelSpec spec,
         CodePack codePack,
-        string saveEdbPath)
+        string saveEdbPath,
+        EventLogWriter? ev = null)
     {
         // Mandatory Gate 0 enforcement!
         var gate0 = spec.Gate0 ?? TopologyGate0.Validate(spec);
@@ -68,19 +74,28 @@ public static class EtabsModelBuilder
         // 3. Canonical Grid Lines
         if (spec.GridX.Count > 0 || spec.GridY.Count > 0)
         {
+            ev?.PhaseStart("ETABS Grids & Stories", "ETABS-API", "ALL");
             string[] gridFields = ["Name", "LineType", "ID", "Ordinate", "Angle", "X1", "Y1", "X2", "Y2", "BubbleLoc", "Visible"];
             var gRows = new List<string>();
+            double minX = spec.GridX.Count > 0 ? spec.GridX.Min() - 1.5 : -10;
+            double maxX = spec.GridX.Count > 0 ? spec.GridX.Max() + 1.5 : 10;
+            double minY = spec.GridY.Count > 0 ? spec.GridY.Min() - 1.5 : -10;
+            double maxY = spec.GridY.Count > 0 ? spec.GridY.Max() + 1.5 : 10;
             for (int i = 0; i < spec.GridX.Count; i++)
             {
                 string id = i < 26 ? ((char)('A' + i)).ToString() : $"X{i + 1}";
                 gRows.AddRange(["G1", "X (Cartesian)", id, spec.GridX[i].ToString("F3", CultureInfo.InvariantCulture), "", "", "", "", "", "End", "Yes"]);
+                ev?.Created("grid", "ETABS-API", "ALL", $"GX_{id}", EventLogWriter.GeomLine(spec.GridX[i], minY, spec.GridX[i], maxY));
             }
             for (int j = 0; j < spec.GridY.Count; j++)
             {
                 gRows.AddRange(["G1", "Y (Cartesian)", (j + 1).ToString(), spec.GridY[j].ToString("F3", CultureInfo.InvariantCulture), "", "", "", "", "", "Start", "Yes"]);
+                ev?.Created("grid", "ETABS-API", "ALL", $"GY_{j + 1}", EventLogWriter.GeomLine(minX, spec.GridY[j], maxX, spec.GridY[j]));
             }
             var (f, e, _, log) = EtabsSession.ApplyTableArray(sap, "Grid Definitions - Grid Lines", gridFields, spec.GridX.Count + spec.GridY.Count, gRows.ToArray());
             if (f > 0 || e > 0) res.Warnings.Add($"Grid apply errors: F={f} E={e} {log}");
+            ev?.Chat("ETABS-API", "ALL", $"{spec.Stories.Count} stories & {spec.GridX.Count}x{spec.GridY.Count} canonical grid axes created in {session.ProgramVersion}");
+            ev?.PhaseEnd();
         }
 
         // 4. Materials (fcu -> f'c, Ec = 4700*sqrt(f'c), fy)
@@ -142,19 +157,20 @@ public static class EtabsModelBuilder
         var slabSecs = spec.Stories.SelectMany(s => s.Slabs).GroupBy(sl => sl.SectionName).Select(g => g.First()).ToList();
         foreach (var ss in slabSecs)
         {
+            var rb = ss.Ribs ?? new RibbedSlabParams();
             switch (ss.SlabKind)
             {
                 case "RibbedX":
                     WarnIf(sap.PropArea.SetSlab(ss.SectionName, eSlabType.Ribbed, eShellType.ShellThin, concMat, ss.ThicknessM, -1, $"One-Way Hordi X {ss.SectionName}", ""), $"SetSlab {ss.SectionName}");
-                    WarnIf(sap.PropArea.SetSlabRibbed(ss.SectionName, ss.ThicknessM, 0.08, 0.15, 0.15, 0.55, 1), $"SetRibbed {ss.SectionName}");
+                    WarnIf(sap.PropArea.SetSlabRibbed(ss.SectionName, ss.ThicknessM, rb.ToppingM, rb.RibWidthTopM, rb.RibWidthBotM, rb.RibSpacingM, 1), $"SetRibbed {ss.SectionName}");
                     break;
                 case "RibbedY":
                     WarnIf(sap.PropArea.SetSlab(ss.SectionName, eSlabType.Ribbed, eShellType.ShellThin, concMat, ss.ThicknessM, -1, $"One-Way Hordi Y {ss.SectionName}", ""), $"SetSlab {ss.SectionName}");
-                    WarnIf(sap.PropArea.SetSlabRibbed(ss.SectionName, ss.ThicknessM, 0.08, 0.15, 0.15, 0.55, 2), $"SetRibbed {ss.SectionName}");
+                    WarnIf(sap.PropArea.SetSlabRibbed(ss.SectionName, ss.ThicknessM, rb.ToppingM, rb.RibWidthTopM, rb.RibWidthBotM, rb.RibSpacingM, 2), $"SetRibbed {ss.SectionName}");
                     break;
                 case "WaffleXY":
                     WarnIf(sap.PropArea.SetSlab(ss.SectionName, eSlabType.Waffle, eShellType.ShellThin, concMat, ss.ThicknessM, -1, $"Two-Way Hordi XY {ss.SectionName}", ""), $"SetSlab {ss.SectionName}");
-                    WarnIf(sap.PropArea.SetSlabWaffle(ss.SectionName, ss.ThicknessM, 0.08, 0.15, 0.15, 0.55, 0.55), $"SetWaffle {ss.SectionName}");
+                    WarnIf(sap.PropArea.SetSlabWaffle(ss.SectionName, ss.ThicknessM, rb.ToppingM, rb.RibWidthTopM, rb.RibWidthBotM, rb.RibSpacingM, rb.RibSpacing2M), $"SetWaffle {ss.SectionName}");
                     break;
                 default:
                     WarnIf(sap.PropArea.SetSlab(ss.SectionName, eSlabType.Slab, eShellType.ShellThin, concMat, ss.ThicknessM, -1, $"Slab {ss.SectionName}", ""), $"SetSlab {ss.SectionName}");
@@ -175,12 +191,15 @@ public static class EtabsModelBuilder
         foreach (var st in spec.Stories.Where(s => !string.IsNullOrWhiteSpace(s.DiaphragmName)))
             WarnIf(sap.Diaphragm.SetDiaphragm(st.DiaphragmName!, true), $"SetDiaphragm {st.DiaphragmName}");
 
-        // 8. Build Columns, Continuous Beams, Slabs & Shear Walls Story-by-Story
+        // 8. Build Columns, Continuous Beams, Slabs, Openings & Shear Walls Story-by-Story
+        var createdBeams = new List<string>();
         var createdSlabs = new List<string>();
+        var createdWalls = new List<string>();
         double zBot = 0.0;
         foreach (var st in spec.Stories)
         {
             double zTop = st.ElevationM;
+            ev?.PhaseStart($"{st.Name} Structural Framing", "ETABS-API", st.Name);
 
             // Columns
             int cIdx = 0;
@@ -200,23 +219,30 @@ public static class EtabsModelBuilder
                     res.ColumnsWithFlushOffset++;
                 }
                 res.ColumnsCreated++;
+                ev?.Created("column", "ETABS-API", st.Name, outName, EventLogWriter.GeomPoint(col.Cx, col.Cy, col.WidthM, col.DepthM, col.AngleDeg), col.SectionName,
+                    new Dictionary<string, object?> { ["planted"] = col.IsPlantedAbove ? true : null });
             }
 
-            // Continuous Unbroken Beams
+            // Continuous Unbroken Beams (Frame Auto Mesh applied in bulk via DatabaseTables below!)
+            int stRelCount = 0;
             foreach (var bm in st.Beams)
             {
                 string outName = "";
                 WarnIf(sap.FrameObj.AddByCoord(bm.P1[0], bm.P1[1], zTop, bm.P2[0], bm.P2[1], zTop, ref outName, bm.SectionName, bm.Id, "Global"), $"AddBeam {bm.Id}");
+                createdBeams.Add(outName);
                 if (bm.ReleaseM33Start || bm.ReleaseM33End)
                 {
                     bool[] ii = [false, false, false, false, false, bm.ReleaseM33Start];
                     bool[] jj = [false, false, false, false, false, bm.ReleaseM33End];
                     double[] sv = new double[6];
-                    double[] ev = new double[6];
-                    WarnIf(sap.FrameObj.SetReleases(outName, ref ii, ref jj, ref sv, ref ev, eItemType.Objects), $"SetReleases {outName}");
+                    double[] evv = new double[6];
+                    WarnIf(sap.FrameObj.SetReleases(outName, ref ii, ref jj, ref sv, ref evv, eItemType.Objects), $"SetReleases {outName}");
                     res.SecondaryTReleasesApplied++;
+                    stRelCount++;
                 }
                 res.BeamsCreated++;
+                ev?.Created("beam", "ETABS-API", st.Name, outName, EventLogWriter.GeomLine(bm.P1[0], bm.P1[1], bm.P2[0], bm.P2[1], bm.WidthM, bm.DepthM), bm.SectionName,
+                    new Dictionary<string, object?> { ["kind_sub"] = bm.Kind, ["rel_start"] = bm.ReleaseM33Start ? true : null, ["rel_end"] = bm.ReleaseM33End ? true : null });
             }
 
             // Slabs
@@ -232,6 +258,25 @@ public static class EtabsModelBuilder
                     WarnIf(sap.AreaObj.SetDiaphragm(outName, st.DiaphragmName!), $"SetDiaph {outName}");
                 createdSlabs.Add(outName);
                 res.SlabsCreated++;
+                ev?.Created("slab", "ETABS-API", st.Name, outName, EventLogWriter.GeomPolygon(sl.Points), sl.SectionName);
+            }
+
+            // Explicit Slab Openings (Stairwells, Elevator Shafts, MEP Voids -> Opening = True!)
+            int opIdx = 0;
+            foreach (var op in st.Openings)
+            {
+                if (op.Points.Count < 3) continue;
+                opIdx++;
+                int np = op.Points.Count;
+                double[] xs = op.Points.Select(p => p[0]).ToArray();
+                double[] ys = op.Points.Select(p => p[1]).ToArray();
+                double[] zs = Enumerable.Repeat(zTop, np).ToArray();
+                string uOp = $"{st.Name}_OP{opIdx}";
+                string outName = "";
+                WarnIf(sap.AreaObj.AddByCoord(np, ref xs, ref ys, ref zs, ref outName, "None", uOp, "Global"), $"AddOpening {uOp}");
+                WarnIf(sap.AreaObj.SetOpening(outName, true, eItemType.Objects), $"SetOpening {outName}");
+                res.OpeningsCreated++;
+                ev?.Created("opening", "ETABS-API", st.Name, outName, EventLogWriter.GeomPolygon(op.Points), "Opening");
             }
 
             // Shear Walls
@@ -243,9 +288,13 @@ public static class EtabsModelBuilder
                 string outName = "";
                 WarnIf(sap.AreaObj.AddByCoord(4, ref xs, ref ys, ref zs, ref outName, w.SectionName, w.Id, "Global"), $"AddWall {w.Id}");
                 sap.AreaObj.SetPier(outName, w.PierLabel);
+                createdWalls.Add(outName);
                 res.WallsCreated++;
+                ev?.Created("wall", "ETABS-API", st.Name, outName, EventLogWriter.GeomLine(w.P1[0], w.P1[1], w.P2[0], w.P2[1], w.ThicknessM), w.SectionName);
             }
 
+            ev?.Chat("ETABS-API", "QA-AUDIT", $"{st.Name}: {st.ColumnsBelow.Count} cols, {st.Beams.Count} unbroken beams (AutoMesh+ELO, {stRelCount} M33 T-pins), {st.Slabs.Count} slabs, {st.Openings.Count} openings", level: st.Name);
+            ev?.PhaseEnd();
             zBot = zTop;
         }
 
@@ -264,11 +313,12 @@ public static class EtabsModelBuilder
             }
         }
 
-        // 10. End Length Offsets (Auto + RigidFact = 0.50) via DatabaseTables (verified persisted!)
+        // 10. End Length Offsets (Auto + RigidFact = 0.50) & Frame Auto Mesh (AtIntJoints + AtIntersect) via DatabaseTables
         ApplyEndLengthOffsets(sap, m.EndLengthRigidZoneFactor, res.Warnings);
         res.EndLengthRigidZoneFactor = m.EndLengthRigidZoneFactor;
+        res.FrameAutoMeshEnabled = ApplyFrameAutoMesh(sap, createdBeams, res.Warnings);
 
-        // 11. Floor Auto-Mesh (Auto Cookie Cut at Beams/Walls/Grids, Max 0.80m)
+        // 11. Floor Auto-Mesh (Auto Cookie Cut at Beams/Walls/Grids, Max 0.80m) & Wall Auto-Mesh (0.80m)
         if (createdSlabs.Count > 0)
         {
             string[] mFields = ["UniqueName", "MeshOption", "N1", "N2", "AtBeams", "AtWalls", "AtGrids", "Submesh", "SubmeshSize", "Restraints"];
@@ -278,6 +328,16 @@ public static class EtabsModelBuilder
             var (f, e, _, log) = EtabsSession.ApplyTableArray(sap, "Area Assignments - Floor Auto Mesh Options", mFields, createdSlabs.Count, mRows.ToArray());
             if (f > 0 || e > 0) res.Warnings.Add($"Floor mesh apply errors: F={f} E={e} {log}");
         }
+        if (createdWalls.Count > 0)
+        {
+            string[] wmFields = ["UniqueName", "MeshOption", "N1", "N2", "SubmeshSize"];
+            var wmRows = new List<string>(createdWalls.Count * wmFields.Length);
+            foreach (var wn in createdWalls)
+                wmRows.AddRange([wn, "Auto Rectangular", "", "", "0.8"]);
+            var (wf, we, _, wlog) = EtabsSession.ApplyTableArray(sap, "Area Assignments - Wall Auto Mesh Options", wmFields, createdWalls.Count, wmRows.ToArray());
+            if (wf > 0 || we > 0) res.Warnings.Add($"Wall mesh apply errors: F={wf} E={we} {wlog}");
+            else res.WallAutoMeshEnabled = true;
+        }
 
         sap.View.RefreshView(0, false);
         Directory.CreateDirectory(Path.GetDirectoryName(res.SavedPath)!);
@@ -285,7 +345,7 @@ public static class EtabsModelBuilder
         return res;
     }
 
-    private static void EnableRigidZoneOverColumns(cSapModel sap, HashSet<string> colSectionNames, List<string> warnings)
+    internal static void EnableRigidZoneOverColumns(cSapModel sap, HashSet<string> colSectionNames, List<string> warnings)
     {
         int ver = 0; string[] fields = Array.Empty<string>(); int nRec = 0; string[] data = Array.Empty<string>();
         int r = sap.DatabaseTables.GetTableForEditingArray("Frame Section Property Definitions - Concrete Rectangular", "", ref ver, ref fields, ref nRec, ref data);
@@ -322,5 +382,76 @@ public static class EtabsModelBuilder
         }
         var (f, e, _, log) = EtabsSession.ApplyTableArray(sap, "Frame Assignments - End Length Offsets", fields, nRec, data);
         if (f > 0 || e > 0) warnings.Add($"End Length Offsets apply error: F={f} E={e} {log}");
+    }
+
+    private static bool ApplyFrameAutoMesh(cSapModel sap, List<string> beamNames, List<string> warnings)
+    {
+        if (beamNames.Count == 0) return true;
+        int ver = 0; string[] fields = Array.Empty<string>(); int nRec = 0; string[] data = Array.Empty<string>();
+        int r = sap.DatabaseTables.GetTableForEditingArray("Frame Assignments - Frame Auto Mesh Options", "", ref ver, ref fields, ref nRec, ref data);
+        if (r != 0 || fields.Length == 0)
+        {
+            string[] famFields = ["UniqueName", "AutoMesh", "AtIntJoints", "AtIntersect", "MinNumSegs", "MaxLength"];
+            var famRows = new List<string>(beamNames.Count * famFields.Length);
+            foreach (var bn in beamNames)
+                famRows.AddRange([bn, "Yes", "Yes", "Yes", "0", "0"]);
+            var (ff, fe, _, flog) = EtabsSession.ApplyTableArray(sap, "Frame Assignments - Frame Auto Mesh Options", famFields, beamNames.Count, famRows.ToArray());
+            if (ff > 0 || fe > 0) { warnings.Add($"Frame Auto Mesh fallback apply warning: F={ff} E={fe} {flog}"); return false; }
+            return true;
+        }
+
+        var beamSet = new HashSet<string>(beamNames, StringComparer.OrdinalIgnoreCase);
+        int nc = fields.Length;
+        int idxName = Array.IndexOf(fields, "UniqueName");
+        if (idxName < 0) return false;
+
+        int updated = 0;
+        for (int i = 0; i < nRec; i++)
+        {
+            if (!beamSet.Contains(data[i * nc + idxName])) continue;
+            for (int c = 0; c < nc; c++)
+            {
+                string fn = fields[c];
+                if (fn.Equals("AutoMesh", StringComparison.OrdinalIgnoreCase) ||
+                    fn.Contains("IntJoint", StringComparison.OrdinalIgnoreCase) ||
+                    fn.Contains("Intersect", StringComparison.OrdinalIgnoreCase) ||
+                    fn.Contains("AtFrames", StringComparison.OrdinalIgnoreCase) ||
+                    fn.Contains("AtEdges", StringComparison.OrdinalIgnoreCase))
+                {
+                    data[i * nc + c] = "Yes";
+                }
+            }
+            updated++;
+        }
+
+        if (updated == 0)
+        {
+            var rows = new List<string>(beamNames.Count * nc);
+            foreach (var bn in beamNames)
+            {
+                for (int c = 0; c < nc; c++)
+                {
+                    string fn = fields[c];
+                    if (c == idxName) rows.Add(bn);
+                    else if (fn.Equals("AutoMesh", StringComparison.OrdinalIgnoreCase) ||
+                             fn.Contains("IntJoint", StringComparison.OrdinalIgnoreCase) ||
+                             fn.Contains("Intersect", StringComparison.OrdinalIgnoreCase) ||
+                             fn.Contains("AtFrames", StringComparison.OrdinalIgnoreCase) ||
+                             fn.Contains("AtEdges", StringComparison.OrdinalIgnoreCase))
+                        rows.Add("Yes");
+                    else if (fn.Contains("Num", StringComparison.OrdinalIgnoreCase) || fn.Contains("Len", StringComparison.OrdinalIgnoreCase))
+                        rows.Add("0");
+                    else
+                        rows.Add("");
+                }
+            }
+            var (af, ae, _, alog) = EtabsSession.ApplyTableArray(sap, "Frame Assignments - Frame Auto Mesh Options", fields, beamNames.Count, rows.ToArray());
+            if (af > 0 || ae > 0) { warnings.Add($"Frame Auto Mesh insert warning: F={af} E={ae} {alog}"); return false; }
+            return true;
+        }
+
+        var (f, e, _, log) = EtabsSession.ApplyTableArray(sap, "Frame Assignments - Frame Auto Mesh Options", fields, nRec, data);
+        if (f > 0 || e > 0) { warnings.Add($"Frame Auto Mesh apply warning: F={f} E={e} {log}"); return false; }
+        return true;
     }
 }

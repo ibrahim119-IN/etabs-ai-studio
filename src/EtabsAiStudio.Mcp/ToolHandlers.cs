@@ -4,6 +4,7 @@ using EtabsAiStudio.Core.Codes;
 using EtabsAiStudio.Core.Dxf;
 using EtabsAiStudio.Core.Models;
 using EtabsAiStudio.Core.Rendering;
+using EtabsAiStudio.Core.Replay;
 using EtabsAiStudio.Core.Reporting;
 using EtabsAiStudio.Core.Topology;
 using EtabsAiStudio.Core.Validation;
@@ -29,6 +30,7 @@ public static class ToolHandlers
         "spec_validate_gate0" => HandleSpecValidateGate0(args),
         "etabs_build_model" => HandleEtabsBuildModel(args),
         "etabs_apply_code_loads" => HandleEtabsApplyCodeLoads(args),
+        "etabs_update_sections" => HandleEtabsUpdateSections(args),
         "etabs_run_and_audit" => HandleEtabsRunAndAudit(args),
         "etabs_generate_report" => HandleEtabsGenerateReport(args),
         _ => throw new ArgumentException($"Unknown tool: {toolName}")
@@ -42,6 +44,7 @@ public static class ToolHandlers
 
         return JsonSerializer.SerializeToNode(new
         {
+            serverVersion = McpServer.ServerVersion,
             installedEtabs = installs.Select(i => new { i.Version, i.InstallDir, i.DllPath }).ToList(),
             liveInstance = new { isRunning = running, version = ver, activeModelPath = activePath },
             codesDirectory = CodePackRepository.FindCodesDirectory(),
@@ -114,6 +117,9 @@ public static class ToolHandlers
                 DxfPath = obj["dxfPath"]!.GetValue<string>(),
                 IsTieBeamLevel = obj["isTieBeamLevel"]?.GetValue<bool>() ?? false,
                 IsRoof = obj["isRoof"]?.GetValue<bool>() ?? false,
+                LiveLoadKnM2 = obj["liveLoadKnM2"]?.GetValue<double>(),
+                FloorCoverKnM2 = obj["floorCoverKnM2"]?.GetValue<double>(),
+                PartitionsKnM2 = obj["partitionsKnM2"]?.GetValue<double>(),
                 LayerOverrides = overrides
             });
         }
@@ -121,6 +127,9 @@ public static class ToolHandlers
         string outDir = args["outputDir"]?.GetValue<string>()
             ?? Path.Combine(Path.GetDirectoryName(storyInputs[0].DxfPath) ?? Directory.GetCurrentDirectory(), "etabs_ai_output");
         Directory.CreateDirectory(outDir);
+
+        string? eventLogPath = args["eventLogPath"]?.GetValue<string>();
+        bool resetEventLog = args["resetEventLog"]?.GetValue<bool>() ?? false;
 
         var opts = new TopologyOptions
         {
@@ -135,8 +144,22 @@ public static class ToolHandlers
             EnableSecondaryTJointReleases = args["enableSecondaryTJointReleases"]?.GetValue<bool>() ?? true
         };
 
+        using var ev = EventLogWriter.Open(eventLogPath, opts.ProjectName, append: !resetEventLog);
+        ev?.PhaseStart("DXF Topology Cleaning", "DXF-CLEAN", "ALL");
+
         var (spec, summaries) = AutoTopologyEngine.BuildFromDxfs(storyInputs, opts);
+        if (ev != null)
+        {
+            int rawTotal = summaries.Sum(s => s.RawBeamCount);
+            int cleanTotal = summaries.Sum(s => s.CleanBeamCount);
+            int relTotal = summaries.Sum(s => s.SecondaryReleasesCount);
+            ev.Chat("DXF-CLEAN", "GATE-0",
+                $"Unified {rawTotal} raw DXF segments -> {cleanTotal} continuous unbroken girders across {spec.Stories.Count} stories ({relTotal} secondary T-joint M33 pins, 0 RIGID_ARM stubs).");
+            ev.PhaseEnd();
+        }
+
         var gate0 = TopologyGate0.Validate(spec, summaries, opts.MinBeamLengthM);
+        EmitGate0Events(ev, gate0);
 
         string specPath = Path.Combine(outDir, "model_spec.json");
         File.WriteAllText(specPath, JsonSerializer.Serialize(spec, JsonOpts));
@@ -162,9 +185,16 @@ public static class ToolHandlers
     {
         string specPath = args["specPath"]?.GetValue<string>() ?? throw new ArgumentException("'specPath' is required.");
         double minLen = args["minBeamLengthM"]?.GetValue<double>() ?? 0.80;
+        string? eventLogPath = args["eventLogPath"]?.GetValue<string>();
+        bool resetEventLog = args["resetEventLog"]?.GetValue<bool>() ?? false;
+
         var spec = JsonSerializer.Deserialize<StructuralModelSpec>(File.ReadAllText(specPath), JsonOpts)
             ?? throw new InvalidOperationException("Failed to deserialize StructuralModelSpec.");
+
+        using var ev = EventLogWriter.Open(eventLogPath, spec.ProjectName, append: !resetEventLog);
         var gate0 = TopologyGate0.Validate(spec, null, minLen);
+        EmitGate0Events(ev, gate0);
+
         File.WriteAllText(specPath, JsonSerializer.Serialize(spec, JsonOpts));
         return JsonSerializer.SerializeToNode(gate0, JsonOpts)!;
     }
@@ -174,13 +204,15 @@ public static class ToolHandlers
         string specPath = args["specPath"]?.GetValue<string>() ?? throw new ArgumentException("'specPath' is required.");
         string outputEdbPath = args["outputEdbPath"]?.GetValue<string>() ?? throw new ArgumentException("'outputEdbPath' is required.");
         bool keepOpen = args["keepEtabsOpen"]?.GetValue<bool>() ?? false;
+        string? eventLogPath = args["eventLogPath"]?.GetValue<string>();
 
         var spec = JsonSerializer.Deserialize<StructuralModelSpec>(File.ReadAllText(specPath), JsonOpts)
             ?? throw new InvalidOperationException("Failed to deserialize StructuralModelSpec.");
         var pack = CodePackRepository.LoadById(spec.CodePackId);
 
         using var session = EtabsSession.AttachOrStart(preferAttach: true, keepOpen: keepOpen);
-        var result = EtabsModelBuilder.Build(session, spec, pack, outputEdbPath);
+        using var ev = EventLogWriter.Open(eventLogPath, spec.ProjectName, outputEdbPath, session.ProgramVersion, append: true);
+        var result = EtabsModelBuilder.Build(session, spec, pack, outputEdbPath, ev);
         return JsonSerializer.SerializeToNode(result, JsonOpts)!;
     }
 
@@ -191,6 +223,7 @@ public static class ToolHandlers
         string? codePackId = args["codePackId"]?.GetValue<string>();
         string? city = args["city"]?.GetValue<string>();
         bool keepOpen = args["keepEtabsOpen"]?.GetValue<bool>() ?? false;
+        string? eventLogPath = args["eventLogPath"]?.GetValue<string>();
 
         var spec = JsonSerializer.Deserialize<StructuralModelSpec>(File.ReadAllText(specPath), JsonOpts)
             ?? throw new InvalidOperationException("Failed to deserialize StructuralModelSpec.");
@@ -198,8 +231,50 @@ public static class ToolHandlers
 
         using var session = EtabsSession.AttachOrStart(preferAttach: true, keepOpen: keepOpen);
         session.EnsureModelOpen(edbPath);
+        using var ev = EventLogWriter.Open(eventLogPath, spec.ProjectName, edbPath, session.ProgramVersion, append: true);
 
-        var res = EtabsCodeApplier.Apply(session, spec, pack, city ?? spec.City, edbPath);
+        var res = EtabsCodeApplier.Apply(session, spec, pack, city ?? spec.City, edbPath, ev);
+        return JsonSerializer.SerializeToNode(res, JsonOpts)!;
+    }
+
+    public static JsonNode HandleEtabsUpdateSections(JsonObject args)
+    {
+        string? edbPath = args["edbPath"]?.GetValue<string>();
+        string? outputEdbPath = args["outputEdbPath"]?.GetValue<string>();
+        string codePackId = args["codePackId"]?.GetValue<string>() ?? "sbc-301-304";
+        bool keepOpen = args["keepEtabsOpen"]?.GetValue<bool>() ?? false;
+        string? eventLogPath = args["eventLogPath"]?.GetValue<string>();
+
+        var upgradesNode = args["upgrades"]?.AsArray()
+            ?? throw new ArgumentException("'upgrades' array is required: [{ frameNames? | oldSectionName?, storyFilter?, newSectionName, widthM?, depthM?, isCircular?, isColumn? }]");
+
+        var upgrades = new List<SectionUpgradeRequest>();
+        foreach (var item in upgradesNode)
+        {
+            var obj = item!.AsObject();
+            upgrades.Add(new SectionUpgradeRequest
+            {
+                FrameNames = obj["frameNames"]?.AsArray()?.Select(x => x!.GetValue<string>()).ToList() ?? new(),
+                OldSectionName = obj["oldSectionName"]?.GetValue<string>(),
+                StoryFilter = obj["storyFilter"]?.GetValue<string>(),
+                NewSectionName = obj["newSectionName"]?.GetValue<string>() ?? "",
+                WidthM = obj["widthM"]?.GetValue<double>() ?? 0.0,
+                DepthM = obj["depthM"]?.GetValue<double>() ?? 0.0,
+                IsCircular = obj["isCircular"]?.GetValue<bool>() ?? false,
+                IsColumn = obj["isColumn"]?.GetValue<bool>() ?? true,
+                ConcreteMaterial = obj["concreteMaterial"]?.GetValue<string>()
+            });
+        }
+
+        var pack = CodePackRepository.LoadById(codePackId);
+        using var session = EtabsSession.AttachOrStart(preferAttach: true, keepOpen: keepOpen);
+        if (!string.IsNullOrWhiteSpace(edbPath))
+            session.EnsureModelOpen(edbPath);
+
+        string saveTarget = string.IsNullOrWhiteSpace(outputEdbPath) ? (edbPath ?? "") : outputEdbPath!;
+        using var ev = EventLogWriter.Open(eventLogPath, "section-upgrade", saveTarget, session.ProgramVersion, append: true);
+
+        var res = EtabsSectionUpdater.UpdateSections(session, pack, upgrades, saveTarget, ev);
         return JsonSerializer.SerializeToNode(res, JsonOpts)!;
     }
 
@@ -213,6 +288,8 @@ public static class ToolHandlers
         bool autoScaleRs = args["autoScaleResponseSpectrum"]?.GetValue<bool>() ?? true;
         string? outputAuditJson = args["outputAuditJsonPath"]?.GetValue<string>();
         bool keepOpen = args["keepEtabsOpen"]?.GetValue<bool>() ?? false;
+        string? eventLogPath = args["eventLogPath"]?.GetValue<string>();
+        bool finishEventLog = args["finishEventLog"]?.GetValue<bool>() ?? false;
 
         StructuralModelSpec? spec = null;
         if (!string.IsNullOrWhiteSpace(specPath) && File.Exists(specPath))
@@ -227,7 +304,22 @@ public static class ToolHandlers
         if (!string.IsNullOrWhiteSpace(edbPath))
             session.EnsureModelOpen(edbPath);
 
-        var audit = EtabsQaAuditor.RunAndAudit(session, pack, city, spec, runAnalysis, autoScaleRs);
+        using var ev = EventLogWriter.Open(eventLogPath, spec?.ProjectName ?? "etabs-qa-audit", edbPath, session.ProgramVersion, append: true);
+        var audit = EtabsQaAuditor.RunAndAudit(session, pack, city, spec, runAnalysis, autoScaleRs, ev);
+
+        if (ev != null && finishEventLog)
+        {
+            ev.RunEnd(audit.OverallStatus, edbPath, new Dictionary<string, object?>
+            {
+                ["analysis_passed"] = audit.AnalysisPassed,
+                ["design_passed"] = audit.DesignPassed,
+                ["cols_passed"] = audit.ColumnDesign.Passed,
+                ["cols_total"] = audit.ColumnDesign.Total,
+                ["beams_passed"] = audit.BeamDesign.Passed,
+                ["beams_total"] = audit.BeamDesign.Total
+            });
+        }
+
         if (!string.IsNullOrWhiteSpace(outputAuditJson))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputAuditJson))!);
@@ -252,5 +344,21 @@ public static class ToolHandlers
 
         var (mdPath, htmlPath) = QaReportGenerator.Generate(audit, spec, outputDir, images);
         return JsonSerializer.SerializeToNode(new { markdownPath = mdPath, htmlPath }, JsonOpts)!;
+    }
+
+    private static void EmitGate0Events(EventLogWriter? ev, Gate0AuditReport gate0)
+    {
+        if (ev == null) return;
+        ev.PhaseStart("Gate 0 Topology Verification", "GATE-0", "ALL");
+        foreach (var c in gate0.Checks)
+        {
+            ev.Check(c.Code, c.Passed, "GATE-0", "ALL",
+                $"{c.Name}: {c.IssueCount} issue(s)" + (c.Details.Count > 0 ? $" ({c.Details[0]})" : ""));
+        }
+        ev.Chat("GATE-0", "ETABS-API",
+            gate0.Passed
+                ? $"GATE 0 PASSED (10/10 invariants, 0 errors, {gate0.TotalWarnings} warnings). Cleared for CSI ETABS build."
+                : $"GATE 0 BLOCKED ({gate0.TotalErrors} errors). Fix topology before sending geometry to ETABS.");
+        ev.PhaseEnd(gate0.Passed ? "Committed" : "Blocked");
     }
 }

@@ -47,6 +47,22 @@
     "maxTorsionalIrregularityRatio": 1.20,
     "extremeTorsionalIrregularityRatio": 1.40
   },
+  "combos": {
+    "deadOnly": 1.40,
+    "ulsDead": 1.40,
+    "ulsLive": 1.60,
+    "ulsRoofLive": 1.60,
+    "ulsRoofLiveCompanion": 0.50,
+    "windDead": 1.12,
+    "windDeadMin": 0.90,
+    "windLive": 1.28,
+    "seisDeadBase": 1.12,
+    "seisDeadMin": 0.90,
+    "seisLive": 0.25,
+    "seisVerticalEvFactor": 0.00,
+    "includeEccentricityMinus": true
+  },
+  "enablePDelta": true,
   "cities": {
     "Cairo":      { "ss": 0.30, "s1": 0.10, "tL": 8.0, "siteClass": "D", "fa": 1.56, "fv": 2.40, "sdc": "C", "windSpeedMph": 74.0, "windExposure": "C" },
     "Alexandria": { "ss": 0.25, "s1": 0.08, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 82.0, "windExposure": "C" },

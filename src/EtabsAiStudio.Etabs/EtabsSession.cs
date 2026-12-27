@@ -101,7 +101,9 @@ public sealed class EtabsSession : IDisposable
         cSapModel sap, string tableKey, string[] fields, int numRecords, string[] data)
     {
         int ver = 1;
-        sap.DatabaseTables.SetTableForEditingArray(tableKey, ref ver, ref fields, numRecords, ref data);
+        int setRet = sap.DatabaseTables.SetTableForEditingArray(tableKey, ref ver, ref fields, numRecords, ref data);
+        if (setRet != 0)
+            return (0, 1, 0, $"SetTableForEditingArray('{tableKey}') returned {setRet}");
         int nFat = 0, nErr = 0, nWarn = 0, nInfo = 0;
         string log = "";
         sap.DatabaseTables.ApplyEditedTables(true, ref nFat, ref nErr, ref nWarn, ref nInfo, ref log);

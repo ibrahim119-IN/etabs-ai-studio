@@ -113,12 +113,15 @@ public sealed class AutoTopologyAndGate0Tests
     [Fact]
     public void RealWorldVillaDxfs_AlgorithmicEnginePassesAll10Gate0Invariants()
     {
-        string d0 = @"c:\Users\Acer Nitro 5\Desktop\ground.dxf";
-        string d1 = @"c:\Users\Acer Nitro 5\Desktop\ground floor.dxf";
-        string d2 = @"c:\Users\Acer Nitro 5\Desktop\first.dxf";
-        string d3 = @"c:\Users\Acer Nitro 5\Desktop\roof.dxf";
+        string? dxfDir = Environment.GetEnvironmentVariable("ETABS_AI_TEST_DXF_DIR");
+        if (string.IsNullOrWhiteSpace(dxfDir))
+            return; // Skip gracefully on CI machines without ETABS_AI_TEST_DXF_DIR set
+        string d0 = Path.Combine(dxfDir, "ground.dxf");
+        string d1 = Path.Combine(dxfDir, "ground floor.dxf");
+        string d2 = Path.Combine(dxfDir, "first.dxf");
+        string d3 = Path.Combine(dxfDir, "roof.dxf");
         if (!File.Exists(d0) || !File.Exists(d1) || !File.Exists(d2) || !File.Exists(d3))
-            return; // Skip gracefully on CI machines without local Desktop sample DXFs
+            return;
 
         var (spec, summaries) = AutoTopologyEngine.BuildFromDxfs(
         [

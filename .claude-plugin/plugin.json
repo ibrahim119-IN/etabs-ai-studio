@@ -1,7 +1,7 @@
 {
   "name": "etabs-ai-studio",
-  "version": "1.0.0",
-  "description": "Universal C# (.NET 8) MCP Server & Structural QA Studio for CSI ETABS 20-23 (SBC 301/304, ACI 318-19, ECP 203).",
+  "version": "2.0.0",
+  "description": "Open-source (GNU AGPLv3) C# (.NET 8) MCP Server & Structural QA Studio for CSI ETABS 20-23 (SBC 301/304, ACI 318-19, ECP 203) with Gate 0, section upgrades, and live build-events/1 replay.",
   "mcpServers": {
     "etabs-ai-studio": {
       "command": "${CLAUDE_PLUGIN_ROOT}/dist/etabs-ai-mcp.exe",

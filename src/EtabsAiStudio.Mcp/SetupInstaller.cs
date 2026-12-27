@@ -151,14 +151,13 @@ public static class SetupInstaller
             CopyOrWrite(Path.Combine(bundleRoot, "plugin.json"), Path.Combine(pluginDir, "plugin.json"), DefaultAntigravityPluginJson());
             CopyOrWrite(Path.Combine(bundleRoot, "mcp_config.json"), Path.Combine(pluginDir, "mcp_config.json"), DefaultAntigravityMcpJson());
 
-            // Copy rules & skills if present in bundle
-            string srcRules = Path.Combine(bundleRoot, "rules");
-            if (Directory.Exists(srcRules) && !PathsEqual(srcRules, Path.Combine(pluginDir, "rules")))
-                CopyDirectory(srcRules, Path.Combine(pluginDir, "rules"));
-
-            string srcSkills = Path.Combine(bundleRoot, "skills");
-            if (Directory.Exists(srcSkills) && !PathsEqual(srcSkills, Path.Combine(pluginDir, "skills")))
-                CopyDirectory(srcSkills, Path.Combine(pluginDir, "skills"));
+            // Copy rules, skills, assets & replay if present in bundle
+            foreach (var folder in new[] { "rules", "skills", "assets", "replay" })
+            {
+                string srcFolder = Path.Combine(bundleRoot, folder);
+                if (Directory.Exists(srcFolder) && !PathsEqual(srcFolder, Path.Combine(pluginDir, folder)))
+                    CopyDirectory(srcFolder, Path.Combine(pluginDir, folder));
+            }
 
             // Copy executable & codes into plugin's dist/ (skip self-overwrite if already running from plugin dir)
             string targetExe = Path.Combine(targetDist, Path.GetFileName(exePath));
@@ -315,7 +314,7 @@ args = ["--mcp"]
     public static void PrintHumanSummary(SetupReport r)
     {
         Console.WriteLine("=====================================================================");
-        Console.WriteLine("  ETABS AI Studio (v1.0.0) - Automatic AI Plugin & MCP Setup");
+        Console.WriteLine("  ETABS AI Studio (v2.0.0) - Automatic AI Plugin & MCP Setup");
         Console.WriteLine("=====================================================================");
         Console.WriteLine($"  Executable : {r.ExecutablePath}");
         Console.WriteLine($"  Code Packs : {r.CodesDirectory}");
@@ -403,13 +402,15 @@ args = ["--mcp"]
     private static string DefaultAntigravityPluginJson() => """
 {
   "name": "etabs-ai-studio",
-  "version": "1.0.0",
-  "description": "Universal C# (.NET 8) MCP Server & AI Structural Engineering Studio for CSI ETABS 20-23.",
-  "author": { "name": "ETABS AI Studio Contributors" },
-  "license": "MIT",
-  "skills": [ "skills/etabs-structural-workflow" ],
-  "rules": [ "rules/AGENTS.md" ],
-  "mcpServers": "mcp_config.json"
+  "displayName": "ETABS AI Studio",
+  "version": "2.0.0",
+  "description": "Open-source C# (.NET 8) MCP Server & Structural Engineering Studio for CSI ETABS 20-23 — automatic DXF topology cleaning, Gate 0 verification, Rigid Zone Over Columns, SBC/ACI/ECP code loading, section upgrades, live build-events/1 replay, and 10-point QA auditing.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "XMindWorks Contributors"
+  },
+  "homepage": "https://github.com/ibrahim119-IN/etabs-ai-studio",
+  "repository": "https://github.com/ibrahim119-IN/etabs-ai-studio"
 }
 """;
 

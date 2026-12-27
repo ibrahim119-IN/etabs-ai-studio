@@ -15,7 +15,27 @@ public sealed class CodePack
     public SeismicDefaults Seismic { get; set; } = new();
     public MassSourceDefaults MassSource { get; set; } = new();
     public DriftLimits Drifts { get; set; } = new();
+    public LoadComboFactors Combos { get; set; } = new();
+    public bool EnablePDelta { get; set; } = true;
     public Dictionary<string, CityHazardPreset> Cities { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class LoadComboFactors
+{
+    public double DeadOnly { get; set; } = 1.40;
+    public double UlsDead { get; set; } = 1.20;
+    public double UlsLive { get; set; } = 1.60;
+    public double UlsRoofLive { get; set; } = 1.60;
+    public double UlsRoofLiveCompanion { get; set; } = 0.50;
+    public double WindDead { get; set; } = 1.20;
+    public double WindDeadMin { get; set; } = 0.90;
+    public double WindLive { get; set; } = 0.50;
+    public double SeisDeadBase { get; set; } = 1.20;
+    public double SeisDeadMin { get; set; } = 0.90;
+    public double SeisLive { get; set; } = 0.50;
+    /// <summary>Vertical seismic effect multiplier Ev = factor * Sds (0.2 for ASCE 7 / SBC 301; 0.0 for ECP 203).</summary>
+    public double SeisVerticalEvFactor { get; set; } = 0.20;
+    public bool IncludeEccentricityMinus { get; set; } = true;
 }
 
 public sealed class GravityDefaults

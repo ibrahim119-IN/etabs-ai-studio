@@ -2,6 +2,7 @@ using System.Globalization;
 using ETABSv1;
 using EtabsAiStudio.Core.Codes;
 using EtabsAiStudio.Core.Models;
+using EtabsAiStudio.Core.Replay;
 
 namespace EtabsAiStudio.Etabs;
 
@@ -13,14 +14,17 @@ public sealed class CodeApplyResult
     public int WallLoadSegmentsApplied { get; set; }
     public int UlsCombosCreated { get; set; }
     public int ServiceCombosCreated { get; set; }
+    public bool PDeltaConfigured { get; set; }
+    public bool DualEccentricitySeismic { get; set; }
     public List<string> Warnings { get; set; } = new();
 }
 
 /// <summary>
 /// Applies modular building code packs (SBC 301/304, ACI 318-19 / ASCE 7, ECP 203/201):
-/// gravity loads, full & partial exterior wall loads, Mass Source, Auto Seismic (EQX/EQY),
-/// Response Spectrum (RS_X/RS_Y), Modal (64 modes), Auto Wind (WIND_X/WIND_Y),
-/// Concrete Design Preferences, and full ULS/SLS/Envelope Load Combinations.
+/// per-story gravity loads, full & partial exterior wall loads, Mass Source, P-Delta,
+/// Auto Seismic (+/-Eccentricity EQX/EQX_M/EQY/EQY_M), Response Spectrum (RS_X/RS_Y),
+/// Modal (64 modes), Auto Wind (WIND_X/WIND_Y), Concrete Design Preferences, and
+/// code-pack-driven ULS/SLS/Envelope Load Combinations.
 /// </summary>
 public static class EtabsCodeApplier
 {
@@ -29,7 +33,8 @@ public static class EtabsCodeApplier
         StructuralModelSpec spec,
         CodePack pack,
         string? cityOverride = null,
-        string? savePath = null)
+        string? savePath = null,
+        EventLogWriter? ev = null)
     {
         var sap = session.SapModel;
         if (sap.GetModelIsLocked()) sap.SetModelIsLocked(false);
@@ -37,8 +42,10 @@ public static class EtabsCodeApplier
 
         string city = string.IsNullOrWhiteSpace(cityOverride) ? spec.City : cityOverride;
         var hazard = CodePackRepository.ResolveCity(pack, city);
+        var cb = pack.Combos ?? new LoadComboFactors();
         var res = new CodeApplyResult { CodePackId = pack.Id, City = city };
         void WarnIf(int ret, string ctx) { if (ret != 0) res.Warnings.Add($"[ret={ret}] {ctx}"); }
+        ev?.PhaseStart($"Code Loads & Combos ({pack.Id} / {city})", "CODE-ENG", "ALL");
 
         // 1. Load Patterns
         int nLP = 0; string[] lpNames = Array.Empty<string>();
@@ -50,8 +57,8 @@ public static class EtabsCodeApplier
         if (!lpNames.Contains(livePat, StringComparer.OrdinalIgnoreCase))
             WarnIf(sap.LoadPatterns.Add(livePat, eLoadPatternType.Live, 0.0, true), "Add Live");
 
-        (string Name, eLoadPatternType Type)[] extraPats =
-        [
+        var extraPatList = new List<(string Name, eLoadPatternType Type)>
+        {
             ("SDL_FC", eLoadPatternType.SuperDead),
             ("SDL_PART", eLoadPatternType.SuperDead),
             ("SDL_WALL", eLoadPatternType.SuperDead),
@@ -60,27 +67,35 @@ public static class EtabsCodeApplier
             ("EQY", eLoadPatternType.Quake),
             ("WIND_X", eLoadPatternType.Wind),
             ("WIND_Y", eLoadPatternType.Wind),
-        ];
-        foreach (var (name, type) in extraPats)
+        };
+        if (cb.IncludeEccentricityMinus)
+        {
+            extraPatList.Add(("EQX_M", eLoadPatternType.Quake));
+            extraPatList.Add(("EQY_M", eLoadPatternType.Quake));
+        }
+        foreach (var (name, type) in extraPatList)
         {
             if (!lpNames.Contains(name, StringComparer.OrdinalIgnoreCase))
                 WarnIf(sap.LoadPatterns.Add(name, type, 0.0, true), $"Add LP {name}");
         }
 
-        // 2. Gravity Slab Area Loads (Dir=10 Gravity)
+        // 2. Gravity Slab Area Loads (Dir=10 Gravity, respecting per-story custom overrides!)
         foreach (var st in spec.Stories)
         {
+            double fc = st.FloorCoverKnM2 ?? pack.Gravity.FloorCoverKnM2;
+            double part = st.PartitionsKnM2 ?? pack.Gravity.PartitionsKnM2;
+            double live = st.LiveLoadKnM2 ?? pack.Gravity.ResidentialLiveKnM2;
             foreach (var sl in st.Slabs)
             {
-                WarnIf(sap.AreaObj.SetLoadUniform(sl.Id, "SDL_FC", pack.Gravity.FloorCoverKnM2, 10, true, "Global", eItemType.Objects), $"FC {sl.Id}");
+                WarnIf(sap.AreaObj.SetLoadUniform(sl.Id, "SDL_FC", fc, 10, true, "Global", eItemType.Objects), $"FC {sl.Id}");
                 if (st.IsRoof)
                 {
-                    WarnIf(sap.AreaObj.SetLoadUniform(sl.Id, "L_ROOF", pack.Gravity.RoofLiveKnM2, 10, true, "Global", eItemType.Objects), $"LR {sl.Id}");
+                    WarnIf(sap.AreaObj.SetLoadUniform(sl.Id, "L_ROOF", st.LiveLoadKnM2 ?? pack.Gravity.RoofLiveKnM2, 10, true, "Global", eItemType.Objects), $"LR {sl.Id}");
                 }
                 else
                 {
-                    WarnIf(sap.AreaObj.SetLoadUniform(sl.Id, "SDL_PART", pack.Gravity.PartitionsKnM2, 10, true, "Global", eItemType.Objects), $"PART {sl.Id}");
-                    WarnIf(sap.AreaObj.SetLoadUniform(sl.Id, livePat, pack.Gravity.ResidentialLiveKnM2, 10, true, "Global", eItemType.Objects), $"LIVE {sl.Id}");
+                    WarnIf(sap.AreaObj.SetLoadUniform(sl.Id, "SDL_PART", part, 10, true, "Global", eItemType.Objects), $"PART {sl.Id}");
+                    WarnIf(sap.AreaObj.SetLoadUniform(sl.Id, livePat, live, 10, true, "Global", eItemType.Objects), $"LIVE {sl.Id}");
                 }
                 res.SlabsLoaded++;
             }
@@ -117,16 +132,41 @@ public static class EtabsCodeApplier
         var (mf, me, _, mlog) = EtabsSession.ApplyTableArray(sap, "Mass Source Definition", msFields, msPats.Length, msRows.ToArray());
         if (mf > 0 || me > 0) res.Warnings.Add($"MassSource error: {mlog}");
 
-        // 5. Auto Seismic EQX & EQY via DatabaseTables (works cleanly in ETABS 20-23!)
+        // 4B. P-Delta Iterative Based on Loads (exact ETABS 20-23 key: "P-Delta Option Definition")
+        if (pack.EnablePDelta)
+        {
+            string[] pdFields = ["LoadPattern", "ScaleFactor", "RelConTol", "AutoMethod"];
+            var pdRows = new List<string>
+            {
+                deadPat,    F(cb.SeisDeadBase), "0.001", "Iterative - Based on Loads",
+                "SDL_FC",   F(cb.SeisDeadBase), "",      "",
+                "SDL_PART", F(cb.SeisDeadBase), "",      "",
+                "SDL_WALL", F(cb.SeisDeadBase), "",      "",
+                livePat,    F(cb.SeisLive),     "",      ""
+            };
+            var (pdf, pde, _, pdlog) = EtabsSession.ApplyTableArray(sap, "P-Delta Option Definition", pdFields, 5, pdRows.ToArray());
+            if (pdf == 0 && pde == 0) res.PDeltaConfigured = true;
+            else res.Warnings.Add($"P-Delta table note: {pdlog}");
+        }
+
+        // 5. Auto Seismic EQX/EQY (+Ecc) & optional EQX_M/EQY_M (-Ecc) via DatabaseTables (works cleanly in ETABS 20-23!)
         string topStory = spec.Stories[^1].Name;
         string botWindStory = spec.Stories.First().Name;
         string[] eqFields = ["Name", "IsAuto", "XDir", "XDirPlusE", "XDirMinusE", "YDir", "YDirPlusE", "YDirMinusE", "EccRatio", "TopStory", "BotStory", "PeriodType", "CtAndX", "UserT", "Ss", "S1", "TL", "SiteClass", "R", "Omega", "Cd", "I"];
-        string[] eqRows =
-        [
+        var eqRowList = new List<string>
+        {
             "EQX", "No", "No", "Yes", "No", "No", "No", "No", F(pack.Seismic.Eccentricity), topStory, "Base", "Program Calculated", pack.Seismic.CtAndX, "", F(hazard.Ss), F(hazard.S1), F(hazard.TL), hazard.SiteClass, F(pack.Seismic.R), F(pack.Seismic.Omega0), F(pack.Seismic.Cd), F(pack.Seismic.ImportanceIe),
             "EQY", "No", "No", "No", "No", "No", "Yes", "No", F(pack.Seismic.Eccentricity), topStory, "Base", "Program Calculated", pack.Seismic.CtAndX, "", F(hazard.Ss), F(hazard.S1), F(hazard.TL), hazard.SiteClass, F(pack.Seismic.R), F(pack.Seismic.Omega0), F(pack.Seismic.Cd), F(pack.Seismic.ImportanceIe),
-        ];
-        var (ef, ee, _, elog) = EtabsSession.ApplyTableArray(sap, "Load Pattern Definitions - Auto Seismic - ASCE 7-16", eqFields, 2, eqRows);
+        };
+        int eqCount = 2;
+        if (cb.IncludeEccentricityMinus)
+        {
+            eqRowList.AddRange(["EQX_M", "No", "No", "No", "Yes", "No", "No", "No", F(pack.Seismic.Eccentricity), topStory, "Base", "Program Calculated", pack.Seismic.CtAndX, "", F(hazard.Ss), F(hazard.S1), F(hazard.TL), hazard.SiteClass, F(pack.Seismic.R), F(pack.Seismic.Omega0), F(pack.Seismic.Cd), F(pack.Seismic.ImportanceIe)]);
+            eqRowList.AddRange(["EQY_M", "No", "No", "No", "No", "No", "No", "Yes", F(pack.Seismic.Eccentricity), topStory, "Base", "Program Calculated", pack.Seismic.CtAndX, "", F(hazard.Ss), F(hazard.S1), F(hazard.TL), hazard.SiteClass, F(pack.Seismic.R), F(pack.Seismic.Omega0), F(pack.Seismic.Cd), F(pack.Seismic.ImportanceIe)]);
+            eqCount = 4;
+            res.DualEccentricitySeismic = true;
+        }
+        var (ef, ee, _, elog) = EtabsSession.ApplyTableArray(sap, "Load Pattern Definitions - Auto Seismic - ASCE 7-16", eqFields, eqCount, eqRowList.ToArray());
         if (ef > 0 || ee > 0) res.Warnings.Add($"AutoSeismic error: {elog}");
 
         // 6. Response Spectrum Function + Modal (64 modes) + RS_X & RS_Y
@@ -159,10 +199,10 @@ public static class EtabsCodeApplier
         string[] dpData = ["Step-by-Step - All", "24", "11", "Yes", "Yes", "Yes", hazard.Sdc, F(pack.Seismic.Omega0), F(pack.Seismic.Rho), F(sds), "0.9", "0.65", "0.75", "0.75", "0.6", "0.85", "0.75", "1"];
         EtabsSession.ApplyTableArray(sap, dpTable, dpFields, 1, dpData);
 
-        // 9. Load Combinations (SBC 301 / ASCE 7 ULS + Service + Envelope)
-        double ev = Math.Round(0.2 * sds, 3);
-        double dSeisPlus = 1.2 + ev;
-        double dSeisMinus = 0.9 - ev;
+        // 9. Code-Pack-Driven Load Combinations (SBC 301 / ASCE 7 / ECP 203 ULS + Service + Envelope)
+        double evVal = Math.Round(cb.SeisVerticalEvFactor * sds, 3);
+        double dSeisPlus = Math.Round(cb.SeisDeadBase + evVal, 3);
+        double dSeisMinus = Math.Round(cb.SeisDeadMin - evVal, 3);
 
         var ulsNames = new List<string>();
         void AddCombo(string name, params (string CaseName, double Sf)[] items)
@@ -176,21 +216,36 @@ public static class EtabsCodeApplier
         }
         (string, double)[] Dead(double f) => [(deadPat, f), ("SDL_FC", f), ("SDL_PART", f), ("SDL_WALL", f)];
 
-        AddCombo("ULS_1_1.4D", Dead(1.4)); ulsNames.Add("ULS_1_1.4D");
-        AddCombo("ULS_2_1.2D_1.6L", [.. Dead(1.2), (livePat, 1.6), ("L_ROOF", 0.5)]); ulsNames.Add("ULS_2_1.2D_1.6L");
-        AddCombo("ULS_3_1.2D_1.6Lr", [.. Dead(1.2), (livePat, 0.5), ("L_ROOF", 1.6)]); ulsNames.Add("ULS_3_1.2D_1.6Lr");
+        AddCombo("ULS_1_DEAD", Dead(cb.DeadOnly)); ulsNames.Add("ULS_1_DEAD");
+        AddCombo("ULS_2_GRAV", [.. Dead(cb.UlsDead), (livePat, cb.UlsLive), ("L_ROOF", cb.UlsRoofLiveCompanion)]); ulsNames.Add("ULS_2_GRAV");
+        AddCombo("ULS_3_ROOF", [.. Dead(cb.UlsDead), (livePat, cb.UlsRoofLiveCompanion), ("L_ROOF", cb.UlsRoofLive)]); ulsNames.Add("ULS_3_ROOF");
 
         foreach (var (n, w, s) in new[] { ("ULS_W1_XP", "WIND_X", 1.0), ("ULS_W1_XM", "WIND_X", -1.0), ("ULS_W2_YP", "WIND_Y", 1.0), ("ULS_W2_YM", "WIND_Y", -1.0) })
-        { AddCombo(n, [.. Dead(1.2), (livePat, 0.5), ("L_ROOF", 0.5), (w, s)]); ulsNames.Add(n); }
+        { AddCombo(n, [.. Dead(cb.WindDead), (livePat, cb.WindLive), ("L_ROOF", cb.UlsRoofLiveCompanion), (w, s)]); ulsNames.Add(n); }
         foreach (var (n, w, s) in new[] { ("ULS_W3_XP", "WIND_X", 1.0), ("ULS_W3_XM", "WIND_X", -1.0), ("ULS_W4_YP", "WIND_Y", 1.0), ("ULS_W4_YM", "WIND_Y", -1.0) })
-        { AddCombo(n, [.. Dead(0.9), (w, s)]); ulsNames.Add(n); }
-        foreach (var (n, q, s) in new[] { ("ULS_E1_XP", "EQX", 1.0), ("ULS_E1_XM", "EQX", -1.0), ("ULS_E2_YP", "EQY", 1.0), ("ULS_E2_YM", "EQY", -1.0) })
-        { AddCombo(n, [.. Dead(dSeisPlus), (livePat, 0.5), (q, s)]); ulsNames.Add(n); }
-        foreach (var (n, q, s) in new[] { ("ULS_E3_XP", "EQX", 1.0), ("ULS_E3_XM", "EQX", -1.0), ("ULS_E4_YP", "EQY", 1.0), ("ULS_E4_YM", "EQY", -1.0) })
-        { AddCombo(n, [.. Dead(dSeisMinus), (q, s)]); ulsNames.Add(n); }
+        { AddCombo(n, [.. Dead(cb.WindDeadMin), (w, s)]); ulsNames.Add(n); }
 
-        AddCombo("ULS_RS1_X", [.. Dead(dSeisPlus), (livePat, 0.5), ("RS_X", 1.0), ("RS_Y", 0.3)]); ulsNames.Add("ULS_RS1_X");
-        AddCombo("ULS_RS2_Y", [.. Dead(dSeisPlus), (livePat, 0.5), ("RS_X", 0.3), ("RS_Y", 1.0)]); ulsNames.Add("ULS_RS2_Y");
+        var eqPairs = new List<(string Name, string Pat, double Sign)>
+        {
+            ("ULS_E1_XP", "EQX", 1.0), ("ULS_E1_XM", "EQX", -1.0),
+            ("ULS_E2_YP", "EQY", 1.0), ("ULS_E2_YM", "EQY", -1.0),
+        };
+        if (cb.IncludeEccentricityMinus)
+        {
+            eqPairs.AddRange([
+                ("ULS_E1M_XP", "EQX_M", 1.0), ("ULS_E1M_XM", "EQX_M", -1.0),
+                ("ULS_E2M_YP", "EQY_M", 1.0), ("ULS_E2M_YM", "EQY_M", -1.0),
+            ]);
+        }
+        foreach (var (n, q, s) in eqPairs)
+        {
+            AddCombo(n, [.. Dead(dSeisPlus), (livePat, cb.SeisLive), (q, s)]); ulsNames.Add(n);
+            string nMin = n.Replace("ULS_E1", "ULS_E3").Replace("ULS_E2", "ULS_E4");
+            AddCombo(nMin, [.. Dead(dSeisMinus), (q, s)]); ulsNames.Add(nMin);
+        }
+
+        AddCombo("ULS_RS1_X", [.. Dead(dSeisPlus), (livePat, cb.SeisLive), ("RS_X", 1.0), ("RS_Y", 0.3)]); ulsNames.Add("ULS_RS1_X");
+        AddCombo("ULS_RS2_Y", [.. Dead(dSeisPlus), (livePat, cb.SeisLive), ("RS_X", 0.3), ("RS_Y", 1.0)]); ulsNames.Add("ULS_RS2_Y");
         AddCombo("ULS_RS3_X", [.. Dead(dSeisMinus), ("RS_X", 1.0), ("RS_Y", 0.3)]); ulsNames.Add("ULS_RS3_X");
         AddCombo("ULS_RS4_Y", [.. Dead(dSeisMinus), ("RS_X", 0.3), ("RS_Y", 1.0)]); ulsNames.Add("ULS_RS4_Y");
 
@@ -217,6 +272,8 @@ public static class EtabsCodeApplier
         if (!string.IsNullOrWhiteSpace(savePath))
             WarnIf(sap.File.Save(Path.GetFullPath(savePath)), $"Save({savePath})");
 
+        ev?.Chat("CODE-ENG", "QA-AUDIT", $"{pack.Id} ({city}): {res.SlabsLoaded} slabs, {res.WallLoadSegmentsApplied} wall loads, P-Delta={(res.PDeltaConfigured ? "ON" : "OFF")}, ±Ecc seismic, {res.UlsCombosCreated} ULS + 6 SLS combos");
+        ev?.PhaseEnd();
         return res;
     }
 

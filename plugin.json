@@ -1,16 +1,18 @@
 {
   "name": "etabs-ai-studio",
-  "version": "1.0.0",
-  "description": "Universal C# (.NET 8) MCP Server & AI Structural Engineering Studio for CSI ETABS 20-23 — automatic DXF topology cleaning, Gate 0 verification, Rigid Zone Over Columns, SBC/ACI/ECP code loading, and 10-point QA auditing.",
+  "displayName": "ETABS AI Studio",
+  "version": "2.0.0",
+  "description": "Open-source (GNU AGPLv3) C# (.NET 8) MCP Server & Structural Engineering Studio for CSI ETABS 20-23 — automatic DXF topology cleaning, Gate 0 verification, Rigid Zone Over Columns, SBC/ACI/ECP code loading, engineer-approved section upgrades, live build-events/1 replay, and 10-point QA auditing.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Build a clean Gate-0-verified CSI ETABS model from my multi-story structural DXFs under SBC 301/304",
+    "Audit my existing ETABS .edb model for modal mass, RS scaling, story drifts, torsion, and concrete design failures",
+    "Upgrade the failed concrete columns via etabs_update_sections, re-run ETABS design, and generate a clean HTML QA report"
+  ],
   "author": {
-    "name": "ETABS AI Studio Contributors"
+    "name": "ibrahim119-IN",
+    "url": "https://github.com/ibrahim119-IN"
   },
-  "license": "MIT",
-  "skills": [
-    "skills/etabs-structural-workflow"
-  ],
-  "rules": [
-    "rules/AGENTS.md"
-  ],
-  "mcpServers": "mcp_config.json"
+  "homepage": "https://github.com/ibrahim119-IN/etabs-ai-studio",
+  "repository": "https://github.com/ibrahim119-IN/etabs-ai-studio"
 }

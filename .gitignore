@@ -6,10 +6,14 @@ release/
 *.user
 *.suo
 *.edb
+*.EDB
 *.$et
 *.ebk
 *.Y_*
 *.LOG
 *.OUT
+*.zip
+__pycache__/
+*.pyc
 etabs_ai_output/
 test_output/

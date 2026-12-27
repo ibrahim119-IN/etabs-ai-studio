@@ -72,15 +72,29 @@ public static class Program
 
                 case "audit-edb":
                 {
-                    if (args.Length < 2) { Console.Error.WriteLine("Usage: etabs-ai-mcp audit-edb <model.edb> [codePackId] [city] [outReportDir]"); return 2; }
+                    if (args.Length < 2) { Console.Error.WriteLine("Usage: etabs-ai-mcp audit-edb <model.edb> [codePackId] [city] [outReportDir] [--event-log <file.events.jsonl>]"); return 2; }
                     string edb = args[1];
-                    string codePack = args.Length >= 3 ? args[2] : "sbc-301-304";
-                    string city = args.Length >= 4 ? args[3] : "Jeddah";
-                    string outDir = args.Length >= 5 ? args[4] : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(edb))!, "etabs_qa_report");
+                    string codePack = "sbc-301-304";
+                    string city = "Jeddah";
+                    string? outDirArg = null;
+                    string? eventLogPath = null;
+                    var pos = new List<string>();
+                    for (int i = 2; i < args.Length; i++)
+                    {
+                        if (args[i].Equals("--event-log", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                            eventLogPath = args[++i];
+                        else
+                            pos.Add(args[i]);
+                    }
+                    if (pos.Count >= 1) codePack = pos[0];
+                    if (pos.Count >= 2) city = pos[1];
+                    if (pos.Count >= 3) outDirArg = pos[2];
+
+                    string outDir = outDirArg ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(edb))!, "etabs_qa_report");
                     Directory.CreateDirectory(outDir);
                     string auditJson = Path.Combine(outDir, "qa_audit.json");
 
-                    var auditRes = ToolHandlers.HandleEtabsRunAndAudit(new JsonObject
+                    var auditArgs = new JsonObject
                     {
                         ["edbPath"] = edb,
                         ["codePackId"] = codePack,
@@ -88,7 +102,13 @@ public static class Program
                         ["runAnalysisAndDesign"] = true,
                         ["autoScaleResponseSpectrum"] = true,
                         ["outputAuditJsonPath"] = auditJson
-                    });
+                    };
+                    if (!string.IsNullOrWhiteSpace(eventLogPath))
+                    {
+                        auditArgs["eventLogPath"] = eventLogPath;
+                        auditArgs["finishEventLog"] = true;
+                    }
+                    var auditRes = ToolHandlers.HandleEtabsRunAndAudit(auditArgs);
                     var repRes = ToolHandlers.HandleEtabsGenerateReport(new JsonObject
                     {
                         ["auditJsonPath"] = auditJson,
@@ -123,17 +143,17 @@ public static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-ETABS AI Studio (v1.0.0) — Universal C# (.NET 8) MCP Server & Structural QA Engine for CSI ETABS 20-23
+ETABS AI Studio (v2.0.0) — Universal C# (.NET 8) MCP Server & Structural QA Engine for CSI ETABS 20-23
 
 USAGE:
   etabs-ai-mcp                      Start MCP JSON-RPC 2.0 stdio server (Antigravity / Claude / Cursor / Codex)
   etabs-ai-mcp status               Check installed ETABS versions, live instance, and available code packs
   etabs-ai-mcp list-codes           List all building code packs (SBC, ACI/ASCE, ECP) and city presets
-  etabs-ai-mcp call <tool> <json>   Invoke any MCP tool directly from CLI (pass @file.json for file input)
+  etabs-ai-mcp call <tool> <json>   Invoke any of the 10 MCP tools directly from CLI (pass @file.json for file input)
   etabs-ai-mcp setup [--auto|--client <name>|--all] [--dry-run] [--json]
                                     Auto-connect this tool as a plugin/MCP server in Antigravity,
                                     Claude Desktop/Code, Cursor, Windsurf, Gemini CLI, and Codex
-  etabs-ai-mcp audit-edb <file.edb> [codePackId] [city] [outDir]
+  etabs-ai-mcp audit-edb <file.edb> [codePackId] [city] [outDir] [--event-log <file.events.jsonl>]
                                     Run full 10-point QA & building-code audit on an existing ETABS model
 """);
     }
