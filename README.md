@@ -1,7 +1,10 @@
-# ETABS AI Studio (`v2.0.0`) — XMindWorks Open-Source Release #02
+# ETABS AI Studio (`v2.1.0`) — XMindWorks Open-Source Release #02
 
-**Open-Source (`GNU AGPLv3`) Universal MCP Server, Structural QA Auditor & Live Event-Log Replay Studio for CSI ETABS 20 / 21 / 22 / 23**  
-Connect **any AI assistant** (Google Antigravity, Claude Desktop, Claude Code, Cursor, Windsurf, OpenAI Codex, Gemini CLI) directly to **CSI ETABS** on Windows to clean CAD DXFs into unbroken structural grids, enforce 10 blocking Gate 0 invariants, build clean models with `Rigid Zone Over Columns` & `Frame Auto Mesh`, apply authentic **SBC 301/304**, **ACI 318-19 / ASCE 7**, or **ECP 203/201** loads + `P-Delta` + `±Ecc` seismic, run analysis & concrete design, perform engineer-approved section upgrades, and export verifiable QA reports & 1080p replay films.
+[![Core CI & QA Unit Tests](https://github.com/ibrahim119-IN/etabs-ai-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/ibrahim119-IN/etabs-ai-studio/actions/workflows/ci.yml)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
+
+**Open-Source (`GNU AGPLv3`) Universal MCP Server, Read-Only-Safe Structural QA Auditor & Live Event-Log Replay Studio for CSI ETABS 20 / 21 / 22 / 23**  
+Connect **any AI assistant** (Google Antigravity, Claude Desktop, Claude Code, Cursor, Windsurf, OpenAI Codex, Gemini CLI) directly to **CSI ETABS** on Windows to clean CAD DXFs into unbroken structural grids, enforce 10 blocking Gate 0 invariants, build clean models with `Rigid Zone Over Columns` & `Frame Auto Mesh`, apply authentic **UAE (ADIBC Abu Dhabi / Dubai DM)**, **SBC 301/304**, **ACI 318-19 / ASCE 7-22**, or **ECP 203/201** loads + `P-Delta` + `±Ecc` seismic, run **read-only-safe, zero-false-pass QA audits** (Concrete Columns/Beams, Shear Wall Piers, Steel Frames, Punching Shear `N/C` accounting, dynamic seismic discovery, and model-native `Cd/Ie`), perform engineer-approved section upgrades with automatic backups, and export verifiable QA reports & 1080p replay films.
 
 > **الإصدار المفتوح المصدر الثاني (#02) ضمن مجموعة XMindWorks — مرخّص بـ GNU AGPLv3 ومجاني بالكامل لكل المهندسين الإنشائيين** (نسخة `Self-Contained` جاهزة للتشغيل الفوري بدون برمجة وبدون تثبيت `.NET`). اربطه بأي ذكاء اصطناعي ليبني موديل **CSI ETABS** نظيفاً من الـ DXF بدون تقطيع الكاميرات الحاملة وبدون `RIGID_ARM` وهمية، مع `Rigid Zone Over Columns` و `Frame Auto Mesh` و `P-Delta` وأحمال الكود السعودي (`SBC`) والمصري (`ECP`) والأمريكي (`ACI`)، ومراجعة 10 نقاط حقيقية مع ترقية القطاعات بموافقة المهندس.
 
@@ -10,8 +13,8 @@ Connect **any AI assistant** (Google Antigravity, Claude Desktop, Claude Code, C
 ## التشغيل الفوري للمهندسين (بدون برمجة وبدون .NET)
 
 ### 1) التحميل (Download)
-1. افتح صفحة الإصدارات: **[GitHub Releases — Latest (`v2.0.0`)](https://github.com/ibrahim119-IN/etabs-ai-studio/releases/latest)**
-2. حمّل الملف الجاهز: **`etabs-ai-studio-v2.0.0-win-x64.zip`**
+1. افتح صفحة الإصدارات: **[GitHub Releases — Latest (`v2.1.0`)](https://github.com/ibrahim119-IN/etabs-ai-studio/releases/latest)**
+2. حمّل الملف الجاهز: **`etabs-ai-studio-v2.1.0-win-x64.zip`** (ومرفق معه ملف `SHA256SUMS.txt` للتحقق من مطابقة الملف التنفيذي)
 3. فك الضغط في أي مسار ثابت على جهازك (مثلاً: `C:\Tools\etabs-ai-studio`).
 
 ### 2) ربط الأداة بالذكاء الاصطناعي (اختر أسهل طريقة لك)
@@ -32,7 +35,7 @@ Connect **any AI assistant** (Google Antigravity, Claude Desktop, Claude Code, C
 
 ---
 
-## Key Capabilities (`v2.0.0`)
+## Key Capabilities (`v2.1.0`)
 
 1. **100% Algorithmic DXF Topology Engine (`AutoTopologyEngine`):**
    - Auto-detects DXF units (`mm`, `cm`, `m`) and classifies layers (`Columns`, `Drop/Tie Beams`, `Hidden Beams`, `Solid / Ribbed Hordi X,Y,XY / Flat Slabs`, `Shear Walls`, `Openings`).
@@ -50,16 +53,18 @@ Connect **any AI assistant** (Google Antigravity, Claude Desktop, Claude Code, C
    - Preserves `Beam J = 1.0` per ACI 318 / SBC 304 Table 6.6.3.1.1(a).
 
 4. **Authentic Modular Building Code Packs (`codes/*.json`) + P-Delta + `±Ecc`:**
+   - **`uae-adibc-asce-7`**: UAE Building Code (**ADIBC Abu Dhabi / Dubai DM — ACI 318-19 / ASCE 7-16**, `AbuDhabi, Dubai, Sharjah, AlAin, RasAlKhaimah, Fujairah`).
    - **`sbc-301-304`**: Saudi Building Code (**SBC 301-18 / SBC 304-18 / ACI 318-14**, `1.2D+1.6L`, 12 Saudi cities: `Jeddah, Makkah, Madinah, Riyadh, Dammam, Khobar, Taif, Yanbu, Abha, Jazan, Tabuk, NEOM`).
-   - **`aci-318-19-asce-7-22`**: International Concrete & Loading (`ACI 318-19 / ASCE 7-16/22`, `Dubai, Doha, LowSeis, ModSeis`).
+   - **`aci-318-19-asce-7-22`**: International Concrete & Loading (`ACI 318-19 / ASCE 7-22`, automatic graceful fallback to `ASCE 7-16` on older ETABS versions; `AbuDhabi, Dubai, Sharjah, Doha, LowSeis, ModSeis`).
    - **`ecp-203-201`**: Egyptian Code (**ECP 203-2020 / ECP 201-2012** with authentic `1.40D+1.60L` & `1.12D+0.25L±E` load combinations, `Cairo, Alexandria, NewCapital, Sinai`).
    - Supports per-story gravity load overrides (`liveLoadKnM2`, `floorCoverKnM2`, `partitionsKnM2`), Iterative `P-Delta`, and dual `±Ecc` static seismic (`EQX/EQX_M/EQY/EQY_M`).
+   - **No Silent Jurisdiction Assumptions:** When auditing an external `.edb` without passing `codePackId`, `v2.1.0` audits using model-native settings (`auto-detected`) instead of silently assuming Saudi Arabia / Jeddah.
 
-5. **10-Point QA Auditor, Engineer-Approved Section Upgrades & Live Event-Log Replay:**
-   - Strictly splits **`AnalysisPassed`** vs **`DesignPassed`** (`OverallStatus = PASS | ANALYSIS PASS / DESIGN REVIEW REQUIRED | FAIL`) so failed columns/beams are never masked.
-   - Computes accurate inelastic story drifts (`ElasticDrift × Cd / Ie`), torsional irregularity (`Max/Avg Drift`), punching shear, planted-column axial transfer, and concrete frame design failures.
-   - **`etabs_update_sections`** (Tool #10) lets engineers approve targeted column/beam section upgrades inside ETABS while preserving `RigidZone=Yes` and cracked modifiers.
-   - Optional `eventLogPath` streams live `build-events/1` JSONL events that `replay/make_etabs_film.py` turns into a 100% data-driven 1920×1080 showcase film.
+5. **Read-Only-Safe, Zero-False-Pass Structural QA Auditor (`v2.1.0`):**
+   - **Strict Read-Only Default (`readOnly=true`, `allowModelModifications=false`, `saveChanges=false`):** Never unlocks, modifies, or saves your original `.edb` during audits. When `runAnalysisAndDesign=true`, automatically copies the model to `<name>_audit_copy.edb` (`workOnCopy=true`) or creates a timestamped `.backup_*.edb` first.
+   - **Dynamic Seismic Discovery & Model-Native `Cd / Ie`:** Discovers ANY static seismic (`Quake`) and `ResponseSpectrum` load cases by ETABS OAPI type (works with `EX/EY/SPECX/SPECY/QX/QY`, not just `EQX/RS_X`), reads `Cd` and `Ie` directly from the model's Auto Seismic table first (with `cdOverride`/`ieOverride` support), and never gives `PASS` on empty drift tables.
+   - **All-Discipline Zero-False-Pass Verification:** Reads active ETABS design codes directly (`DesignConcrete.GetCode`, `DesignSteel.GetCode`, `DatabaseTables.GetAvailableTables`), audits **Concrete Columns**, **Concrete Beams**, **Shear Wall Piers**, **Steel Frames**, and **Punching Shear** (separating `N/C` Not Calculated from `Passed`), and flags empty design tables as **`INCOMPLETE / NOT FULLY VERIFIED`** — never `PASS`.
+   - **Published Real-Model Audit Benchmark & Verification:** See [`docs/sample-audit/Structural_QA_Report.md`](docs/sample-audit/Structural_QA_Report.md) for a real ETABS 23 read-only audit output, plus automated GitHub Actions CI (`ci.yml`) and `SHA256SUMS.txt` binary checksums on every release.
 
 ---
 
@@ -99,7 +104,10 @@ Connect **any AI assistant** (Google Antigravity, Claude Desktop, Claude Code, C
 .\dist\etabs-ai-mcp.exe status
 .\dist\etabs-ai-mcp.exe list-codes
 .\dist\etabs-ai-mcp.exe setup --auto
-.\dist\etabs-ai-mcp.exe audit-edb "C:\Projects\MyTower.edb" sbc-301-304 Riyadh
+# Safe READ-ONLY audit (never touches original .edb!)
+.\dist\etabs-ai-mcp.exe audit-edb "C:\Projects\MyTower.edb" uae-adibc-asce-7 AbuDhabi
+# Run analysis & design on a safe working copy (*_audit_copy.edb)
+.\dist\etabs-ai-mcp.exe audit-edb "C:\Projects\MyTower.edb" --run --code uae-adibc-asce-7 --city AbuDhabi
 ```
 
 ### Data-Driven 1080p Replay Film (`replay/make_etabs_film.py`)
@@ -117,8 +125,8 @@ Requirements: Windows x64, **.NET 8+ SDK**, and **CSI ETABS 20–23** installed 
 # Run all xUnit tests and build a lightweight binary
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 
-# Build a 100% self-contained single-file release zip (zero .NET required on target PCs)
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -SelfContained -PackageReleaseZip -Version 2.0.0
+# Build a 100% self-contained single-file release zip + SHA256SUMS.txt (zero .NET required on target PCs)
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -SelfContained -PackageReleaseZip -Version 2.1.0
 
 # Build & install directly into Antigravity plugins
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -SelfContained -InstallAntigravity

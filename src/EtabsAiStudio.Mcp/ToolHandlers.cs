@@ -282,10 +282,23 @@ public static class ToolHandlers
     {
         string? edbPath = args["edbPath"]?.GetValue<string>();
         string? specPath = args["specPath"]?.GetValue<string>();
-        string codePackId = args["codePackId"]?.GetValue<string>() ?? "sbc-301-304";
-        string city = args["city"]?.GetValue<string>() ?? "Jeddah";
-        bool runAnalysis = args["runAnalysisAndDesign"]?.GetValue<bool>() ?? true;
-        bool autoScaleRs = args["autoScaleResponseSpectrum"]?.GetValue<bool>() ?? true;
+        string? rawCodePackId = args["codePackId"]?.GetValue<string>();
+        string? rawCity = args["city"]?.GetValue<string>();
+
+        bool runAnalysis = args["runAnalysisAndDesign"]?.GetValue<bool>() ?? false;
+        bool readOnly = args["readOnly"]?.GetValue<bool>() ?? !runAnalysis;
+        if (readOnly && runAnalysis)
+            throw new ArgumentException("Cannot combine readOnly=true with runAnalysisAndDesign=true. Set readOnly=false (with workOnCopy=true) to run analysis safely on a working copy.");
+
+        bool workOnCopy = args["workOnCopy"]?.GetValue<bool>() ?? true;
+        bool allowMods = args["allowModelModifications"]?.GetValue<bool>() ?? false;
+        bool autoScaleRs = args["autoScaleResponseSpectrum"]?.GetValue<bool>() ?? false;
+        bool saveChanges = args["saveChanges"]?.GetValue<bool>() ?? false;
+        string? outputEdbPath = args["outputEdbPath"]?.GetValue<string>();
+        double? cdOverride = args["cdOverride"]?.GetValue<double>();
+        double? ieOverride = args["ieOverride"]?.GetValue<double>();
+        double? driftLimitOverride = args["driftLimitOverride"]?.GetValue<double>();
+
         string? outputAuditJson = args["outputAuditJsonPath"]?.GetValue<string>();
         bool keepOpen = args["keepEtabsOpen"]?.GetValue<bool>() ?? false;
         string? eventLogPath = args["eventLogPath"]?.GetValue<string>();
@@ -295,28 +308,69 @@ public static class ToolHandlers
         if (!string.IsNullOrWhiteSpace(specPath) && File.Exists(specPath))
         {
             spec = JsonSerializer.Deserialize<StructuralModelSpec>(File.ReadAllText(specPath), JsonOpts);
-            if (spec != null && args["codePackId"] == null) codePackId = spec.CodePackId;
-            if (spec != null && args["city"] == null) city = spec.City;
+            if (spec != null && string.IsNullOrWhiteSpace(rawCodePackId)) rawCodePackId = spec.CodePackId;
+            if (spec != null && string.IsNullOrWhiteSpace(rawCity)) rawCity = spec.City;
         }
-        var pack = CodePackRepository.LoadById(codePackId);
+
+        bool codePackExplicit = !string.IsNullOrWhiteSpace(rawCodePackId)
+            && !rawCodePackId.Equals("auto-detected", StringComparison.OrdinalIgnoreCase);
+        var pack = codePackExplicit
+            ? CodePackRepository.LoadById(rawCodePackId!)
+            : CodePackRepository.CreateNeutralModelNativePack();
+        string city = !string.IsNullOrWhiteSpace(rawCity)
+            ? rawCity!
+            : (codePackExplicit ? (pack.Cities.Keys.FirstOrDefault() ?? "Unspecified") : "Unspecified");
+
+        var auditOpts = new AuditOptions
+        {
+            ReadOnly = readOnly,
+            RunAnalysisAndDesign = runAnalysis,
+            WorkOnCopy = workOnCopy,
+            AllowModelModifications = allowMods,
+            AutoScaleResponseSpectrum = autoScaleRs,
+            SaveChanges = saveChanges,
+            OutputEdbPath = outputEdbPath,
+            CdOverride = cdOverride,
+            IeOverride = ieOverride,
+            DriftLimitOverride = driftLimitOverride
+        };
+
+        string? targetOpenPath = edbPath;
+        string? backupPath = null;
+        if (!string.IsNullOrWhiteSpace(edbPath))
+        {
+            var prepared = EtabsQaAuditor.PrepareSafeAuditPath(edbPath, auditOpts);
+            targetOpenPath = prepared.TargetEdbPath;
+            backupPath = prepared.BackupPath;
+        }
 
         using var session = EtabsSession.AttachOrStart(preferAttach: true, keepOpen: keepOpen);
-        if (!string.IsNullOrWhiteSpace(edbPath))
-            session.EnsureModelOpen(edbPath);
+        if (!string.IsNullOrWhiteSpace(targetOpenPath))
+            session.EnsureModelOpen(targetOpenPath);
 
-        using var ev = EventLogWriter.Open(eventLogPath, spec?.ProjectName ?? "etabs-qa-audit", edbPath, session.ProgramVersion, append: true);
-        var audit = EtabsQaAuditor.RunAndAudit(session, pack, city, spec, runAnalysis, autoScaleRs, ev);
+        using var ev = EventLogWriter.Open(eventLogPath, spec?.ProjectName ?? "etabs-qa-audit", targetOpenPath, session.ProgramVersion, append: true);
+        var audit = EtabsQaAuditor.RunAndAudit(
+            session, pack, city, spec, auditOpts,
+            codePackExplicitlyProvided: codePackExplicit,
+            originalInputPath: edbPath,
+            backupPath: backupPath,
+            ev: ev);
 
         if (ev != null && finishEventLog)
         {
-            ev.RunEnd(audit.OverallStatus, edbPath, new Dictionary<string, object?>
+            ev.RunEnd(audit.OverallStatus, targetOpenPath, new Dictionary<string, object?>
             {
+                ["audit_mode"] = audit.AuditMode,
+                ["original_untouched"] = audit.OriginalModelUntouched,
                 ["analysis_passed"] = audit.AnalysisPassed,
                 ["design_passed"] = audit.DesignPassed,
+                ["has_incomplete_checks"] = audit.HasIncompleteChecks,
                 ["cols_passed"] = audit.ColumnDesign.Passed,
                 ["cols_total"] = audit.ColumnDesign.Total,
                 ["beams_passed"] = audit.BeamDesign.Passed,
-                ["beams_total"] = audit.BeamDesign.Total
+                ["beams_total"] = audit.BeamDesign.Total,
+                ["walls_status"] = audit.ShearWallDesign.Status,
+                ["steel_status"] = audit.SteelFrameDesign.Status
             });
         }
 

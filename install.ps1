@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-  Builds ETABS AI Studio v2.0.0 (C# .NET 8, win-x64) into dist/etabs-ai-mcp.exe,
+  Builds ETABS AI Studio v2.1.0 (C# .NET 8, win-x64) into dist/etabs-ai-mcp.exe,
+  generates SHA256SUMS.txt checksums for reproducible binary verification,
   optionally packages a standalone self-contained release zip for non-programmer engineers,
   and optionally installs it into Antigravity, Claude Desktop, Cursor, Windsurf, Codex, or Gemini CLI.
 #>
 param(
     [switch]$SelfContained,
     [switch]$PackageReleaseZip,
-    [string]$Version = "2.0.0",
+    [string]$Version = "2.1.0",
     [string]$ReleaseDir = "",
     [switch]$InstallAntigravity,
     [switch]$InstallClaudeDesktop,
@@ -58,7 +59,8 @@ Copy-Item -Recurse -Force (Join-Path $root "codes") (Join-Path $distDir "codes")
 
 $exePath = Join-Path $distDir "etabs-ai-mcp.exe"
 $sizeMb = [Math]::Round((Get-Item $exePath).Length / 1MB, 2)
-Write-Host "  Published binary: $exePath ($sizeMb MB)" -ForegroundColor Green
+$exeSha = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Host "  Published binary: $exePath ($sizeMb MB | SHA256: $exeSha)" -ForegroundColor Green
 
 # Smoke-test CLI status
 Write-Host "`n=== 2. VERIFYING PUBLISHED EXECUTABLE ===" -ForegroundColor Cyan
@@ -66,10 +68,11 @@ Write-Host "`n=== 2. VERIFYING PUBLISHED EXECUTABLE ===" -ForegroundColor Cyan
 if ($LASTEXITCODE -ne 0) { throw "Published executable smoke test failed!" }
 
 if ($PackageReleaseZip) {
-    Write-Host "`n=== 3. PACKAGING STANDALONE RELEASE ZIP ===" -ForegroundColor Cyan
+    Write-Host "`n=== 3. PACKAGING STANDALONE RELEASE ZIP + SHA256SUMS.txt ===" -ForegroundColor Cyan
     $releaseRoot = if ([string]::IsNullOrWhiteSpace($ReleaseDir)) { Join-Path $root "release" } else { $ReleaseDir }
     $stageDir = Join-Path $releaseRoot "etabs-ai-studio"
     $zipPath = Join-Path $releaseRoot "etabs-ai-studio-v$Version-win-x64.zip"
+    $shaPath = Join-Path $releaseRoot "SHA256SUMS.txt"
 
     if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
@@ -86,7 +89,13 @@ if ($PackageReleaseZip) {
 
     Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal
     $zipMb = [Math]::Round((Get-Item $zipPath).Length / 1MB, 2)
-    Write-Host "  Release zip created: $zipPath ($zipMb MB)" -ForegroundColor Green
+    $zipSha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    @(
+        "$zipSha  etabs-ai-studio-v$Version-win-x64.zip"
+        "$exeSha  dist/etabs-ai-mcp.exe"
+    ) | Set-Content -Path $shaPath -Encoding ASCII
+    Write-Host "  Release zip created: $zipPath ($zipMb MB | SHA256: $zipSha)" -ForegroundColor Green
+    Write-Host "  Checksums written:   $shaPath" -ForegroundColor Green
 }
 
 if ($AutoSetupAllClients) {

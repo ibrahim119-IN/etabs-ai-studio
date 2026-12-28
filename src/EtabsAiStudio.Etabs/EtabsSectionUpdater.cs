@@ -36,6 +36,7 @@ public sealed class UpdatedFrameEntry
 public sealed class SectionUpgradeResult
 {
     public string SavedPath { get; set; } = "";
+    public string? BackupPath { get; set; }
     public int SectionsCreated { get; set; }
     public int FramesUpdated { get; set; }
     public bool RigidZoneOverColumnsEnabled { get; set; }
@@ -65,11 +66,22 @@ public static class EtabsSectionUpdater
         sap.SetPresentUnits(eUnits.kN_m_C);
         if (sap.GetModelIsLocked()) sap.SetModelIsLocked(false);
 
+        string activePath = sap.GetModelFilename(true);
         string targetPath = string.IsNullOrWhiteSpace(savePath)
-            ? sap.GetModelFilename(true)
+            ? activePath
             : Path.GetFullPath(savePath);
 
-        var res = new SectionUpgradeResult { SavedPath = targetPath };
+        string? backupPath = null;
+        if (!string.IsNullOrWhiteSpace(targetPath) && File.Exists(targetPath))
+        {
+            string bDir = Path.GetDirectoryName(targetPath)!;
+            string bStem = Path.GetFileNameWithoutExtension(targetPath);
+            string bExt = Path.GetExtension(targetPath);
+            backupPath = Path.Combine(bDir, $"{bStem}.backup_{DateTime.Now:yyyyMMdd_HHmmss}{bExt}");
+            File.Copy(targetPath, backupPath, overwrite: true);
+        }
+
+        var res = new SectionUpgradeResult { SavedPath = targetPath, BackupPath = backupPath };
         void WarnIf(int ret, string ctx) { if (ret != 0) res.Warnings.Add($"[ret={ret}] {ctx}"); }
 
         ev?.PhaseStart("Engineer-Approved Section Upgrades", "CODE-ENG", "ALL");

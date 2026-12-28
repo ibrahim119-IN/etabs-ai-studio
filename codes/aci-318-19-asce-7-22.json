@@ -1,10 +1,10 @@
 {
   "id": "aci-318-19-asce-7-22",
-  "name": "International Concrete & Loading (ACI 318-19 / ASCE 7-16/22)",
+  "name": "International Concrete & Loading (ACI 318-19 / ASCE 7-22, fallback ASCE 7-16)",
   "country": "International / USA",
   "etabsConcreteDesignCode": "ACI 318-19",
-  "etabsAutoSeismicCode": "ASCE 7-16",
-  "etabsAutoWindCode": "ASCE 7-16",
+  "etabsAutoSeismicCode": "ASCE 7-22",
+  "etabsAutoWindCode": "ASCE 7-22",
   "gravity": {
     "floorCoverKnM2": 1.8,
     "partitionsKnM2": 1.5,
@@ -48,9 +48,11 @@
     "extremeTorsionalIrregularityRatio": 1.40
   },
   "cities": {
-    "Dubai":   { "ss": 0.35, "s1": 0.12, "tL": 8.0, "siteClass": "D", "fa": 1.52, "fv": 2.32, "sdc": "C", "windSpeedMph": 100.0, "windExposure": "C" },
-    "Doha":    { "ss": 0.14, "s1": 0.05, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 100.0, "windExposure": "C" },
-    "LowSeis": { "ss": 0.20, "s1": 0.07, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 105.0, "windExposure": "C" },
-    "ModSeis": { "ss": 0.50, "s1": 0.18, "tL": 8.0, "siteClass": "D", "fa": 1.40, "fv": 2.08, "sdc": "C", "windSpeedMph": 115.0, "windExposure": "C" }
+    "AbuDhabi": { "ss": 0.30, "s1": 0.11, "tL": 8.0, "siteClass": "D", "fa": 1.56, "fv": 2.38, "sdc": "C", "windSpeedMph": 100.0, "windExposure": "C" },
+    "Dubai":    { "ss": 0.35, "s1": 0.12, "tL": 8.0, "siteClass": "D", "fa": 1.52, "fv": 2.32, "sdc": "C", "windSpeedMph": 100.0, "windExposure": "C" },
+    "Sharjah":  { "ss": 0.35, "s1": 0.12, "tL": 8.0, "siteClass": "D", "fa": 1.52, "fv": 2.32, "sdc": "C", "windSpeedMph": 100.0, "windExposure": "C" },
+    "Doha":     { "ss": 0.14, "s1": 0.05, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 100.0, "windExposure": "C" },
+    "LowSeis":  { "ss": 0.20, "s1": 0.07, "tL": 8.0, "siteClass": "D", "fa": 1.60, "fv": 2.40, "sdc": "B", "windSpeedMph": 105.0, "windExposure": "C" },
+    "ModSeis":  { "ss": 0.50, "s1": 0.18, "tL": 8.0, "siteClass": "D", "fa": 1.40, "fv": 2.08, "sdc": "C", "windSpeedMph": 115.0, "windExposure": "C" }
   }
 }

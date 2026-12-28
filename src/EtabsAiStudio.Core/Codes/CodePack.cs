@@ -149,19 +149,31 @@ public static class CodePackRepository
 
     public static CodePack LoadById(string codePackId, string? codesDir = null)
     {
+        if (string.IsNullOrWhiteSpace(codePackId) || codePackId.Equals("auto-detected", StringComparison.OrdinalIgnoreCase))
+            return CreateNeutralModelNativePack();
+
         var all = LoadAll(codesDir);
         var match = all.FirstOrDefault(p => p.Id.Equals(codePackId, StringComparison.OrdinalIgnoreCase));
         if (match != null) return match;
-        if (all.Count > 0) return all[0];
-        // Safe built-in fallback (SBC 301-18 / 304-18 Jeddah)
-        return new CodePack
+
+        if (all.Count > 0)
         {
-            Id = "sbc-301-304",
-            Name = "Saudi Building Code (SBC 301-18 / SBC 304-18)",
-            Country = "Saudi Arabia",
-            Cities = new(StringComparer.OrdinalIgnoreCase) { ["Jeddah"] = new CityHazardPreset() }
-        };
+            string avail = string.Join(", ", all.Select(p => p.Id));
+            throw new ArgumentException($"Unknown codePackId '{codePackId}'. Available code packs: {avail}");
+        }
+        return CreateNeutralModelNativePack();
     }
+
+    public static CodePack CreateNeutralModelNativePack() => new()
+    {
+        Id = "auto-detected",
+        Name = "Model-Native (No Jurisdiction Code Pack Specified)",
+        Country = "Unspecified",
+        EtabsConcreteDesignCode = "ACI 318-19",
+        EtabsAutoSeismicCode = "ASCE 7-16",
+        EtabsAutoWindCode = "ASCE 7-16",
+        Cities = new(StringComparer.OrdinalIgnoreCase) { ["Unspecified"] = new CityHazardPreset() }
+    };
 
     public static CityHazardPreset ResolveCity(CodePack pack, string? city)
     {

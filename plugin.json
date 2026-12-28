@@ -1,8 +1,8 @@
 {
   "name": "etabs-ai-studio",
   "displayName": "ETABS AI Studio",
-  "version": "2.0.0",
-  "description": "Open-source (GNU AGPLv3) C# (.NET 8) MCP Server & Structural Engineering Studio for CSI ETABS 20-23 — automatic DXF topology cleaning, Gate 0 verification, Rigid Zone Over Columns, SBC/ACI/ECP code loading, engineer-approved section upgrades, live build-events/1 replay, and 10-point QA auditing.",
+  "version": "2.1.0",
+  "description": "Open-source (GNU AGPLv3) C# (.NET 8) MCP Server & Read-Only-Safe Structural QA Studio for CSI ETABS 20-23 — DXF topology cleaning, Gate 0, Rigid Zone Over Columns, UAE/SBC/ACI/ECP code packs, dynamic seismic/Cd/wall/steel/punching auditing with zero false passes, and live build-events/1 replay.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Build a clean Gate-0-verified CSI ETABS model from my multi-story structural DXFs under SBC 301/304",

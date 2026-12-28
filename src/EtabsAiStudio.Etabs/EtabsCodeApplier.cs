@@ -166,14 +166,25 @@ public static class EtabsCodeApplier
             eqCount = 4;
             res.DualEccentricitySeismic = true;
         }
-        var (ef, ee, _, elog) = EtabsSession.ApplyTableArray(sap, "Load Pattern Definitions - Auto Seismic - ASCE 7-16", eqFields, eqCount, eqRowList.ToArray());
+        string autoSeisTable = $"Load Pattern Definitions - Auto Seismic - {pack.EtabsAutoSeismicCode}";
+        var (ef, ee, _, elog) = EtabsSession.ApplyTableArray(sap, autoSeisTable, eqFields, eqCount, eqRowList.ToArray());
+        if ((ef > 0 || ee > 0) && !pack.EtabsAutoSeismicCode.Equals("ASCE 7-16", StringComparison.OrdinalIgnoreCase))
+        {
+            res.Warnings.Add($"AutoSeismic table '{autoSeisTable}' unavailable on this ETABS version ({elog}); falling back to ASCE 7-16.");
+            (ef, ee, _, elog) = EtabsSession.ApplyTableArray(sap, "Load Pattern Definitions - Auto Seismic - ASCE 7-16", eqFields, eqCount, eqRowList.ToArray());
+        }
         if (ef > 0 || ee > 0) res.Warnings.Add($"AutoSeismic error: {elog}");
 
         // 6. Response Spectrum Function + Modal (64 modes) + RS_X & RS_Y
         string rsFuncName = $"RS_{pack.Id}_{city}".ToUpperInvariant().Replace("-", "_");
         string[] rsFields = ["Name", "Ss", "S1", "TL", "SiteClass", "Fa", "Fv", "DampRatio"];
         string[] rsData = [rsFuncName, F(hazard.Ss), F(hazard.S1), F(hazard.TL), hazard.SiteClass, "", "", F(pack.Seismic.DampingRatio)];
-        EtabsSession.ApplyTableArray(sap, "Functions - Response Spectrum - ASCE7-16", rsFields, 1, rsData);
+        string rsTable = pack.EtabsAutoSeismicCode.Equals("ASCE 7-22", StringComparison.OrdinalIgnoreCase)
+            ? "Functions - Response Spectrum - ASCE7-22"
+            : "Functions - Response Spectrum - ASCE7-16";
+        var (rsf, rse, _, _) = EtabsSession.ApplyTableArray(sap, rsTable, rsFields, 1, rsData);
+        if ((rsf > 0 || rse > 0) && rsTable != "Functions - Response Spectrum - ASCE7-16")
+            EtabsSession.ApplyTableArray(sap, "Functions - Response Spectrum - ASCE7-16", rsFields, 1, rsData);
 
         WarnIf(sap.LoadCases.ModalEigen.SetCase("Modal"), "Modal SetCase");
         WarnIf(sap.LoadCases.ModalEigen.SetNumberModes("Modal", 64, 12), "Modal SetNumberModes(64)");
@@ -189,7 +200,10 @@ public static class EtabsCodeApplier
             "WIND_X", "No", "Diaphragms", topStory, botWindStory, "Yes", "1.2", "No", "", "", "1", "0.15", "0.15", F(hazard.WindSpeedMph), hazard.WindExposure, "1", "1", "0.85", "0.85", "", "1", "Auto", "0",
             "WIND_Y", "No", "Diaphragms", topStory, botWindStory, "Yes", "1.2", "No", "", "", "1", "0.15", "0.15", F(hazard.WindSpeedMph), hazard.WindExposure, "1", "1", "0.85", "0.85", "", "1", "Auto", "90",
         ];
-        EtabsSession.ApplyTableArray(sap, "Load Pattern Definitions - Auto Wind - ASCE 7-16", wFields, 2, wRows);
+        string autoWindTable = $"Load Pattern Definitions - Auto Wind - {pack.EtabsAutoWindCode}";
+        var (wf, we, _, _) = EtabsSession.ApplyTableArray(sap, autoWindTable, wFields, 2, wRows);
+        if ((wf > 0 || we > 0) && !pack.EtabsAutoWindCode.Equals("ASCE 7-16", StringComparison.OrdinalIgnoreCase))
+            EtabsSession.ApplyTableArray(sap, "Load Pattern Definitions - Auto Wind - ASCE 7-16", wFields, 2, wRows);
 
         // 8. Concrete Design Code & Preferences
         WarnIf(sap.DesignConcrete.SetCode(pack.EtabsConcreteDesignCode), $"DesignConcrete.SetCode({pack.EtabsConcreteDesignCode})");

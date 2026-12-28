@@ -1,14 +1,14 @@
 ---
 name: etabs-structural-workflow
-description: End-to-end structural engineering workflow for CSI ETABS 20-23 via the etabs-ai-studio MCP server (v2.0.0) — automatic DXF topology cleaning, Gate 0 verification, visual plan auditing, Rigid Zone Over Columns, Frame Auto Mesh, P-Delta, SBC/ACI/ECP code loading, seismic scaling, engineer-approved section upgrades, live build-events/1 replay, and 10-point QA reporting. Use whenever a user asks to build, fix, load, analyze, design, upgrade, or audit a CSI ETABS structural model.
+description: End-to-end structural engineering workflow for CSI ETABS 20-23 via the etabs-ai-studio MCP server (v2.1.0) — automatic DXF topology cleaning, Gate 0 verification, visual plan auditing, Rigid Zone Over Columns, Frame Auto Mesh, P-Delta, UAE/SBC/ACI/ECP code loading, read-only-safe zero-false-pass QA auditing (Concrete, Shear Walls, Steel, Punching N/C, dynamic seismic cases & model Cd/Ie), engineer-approved section upgrades, and live build-events/1 replay. Use whenever a user asks to build, fix, load, analyze, design, upgrade, or audit a CSI ETABS structural model.
 ---
 
-# ETABS AI Studio (v2.0.0) — 4-Stage Structural Engineering Workflow
+# ETABS AI Studio (v2.1.0) — 4-Stage Structural Engineering Workflow
 
 Whenever a user asks to build an ETABS model from CAD DXF files, fix broken beams/intersections, apply building-code loads, upgrade failed sections, or audit an existing `.edb` model, execute these 4 stages strictly in order using the 10 `etabs-ai-studio` MCP tools.
 
 ## Stage 1 — Environment & DXF Discovery
-1. Call `etabs_status` to confirm CSI ETABS (`20/21/22/23`) is installed and inspect available code packs (`sbc-301-304`, `aci-318-19-asce-7-22`, `ecp-203-201`).
+1. Call `etabs_status` to confirm CSI ETABS (`20/21/22/23`) is installed and inspect available code packs (`uae-adibc-asce-7`, `sbc-301-304`, `aci-318-19-asce-7-22`, `ecp-203-201`).
 2. Call `dxf_inspect_layers` on every story DXF provided by the user.
 3. Verify with the user (or confirm from prompt):
    - Story order (bottom to top), exact story heights (m), and any per-story live/SDL load overrides (`liveLoadKnM2`, `floorCoverKnM2`, `partitionsKnM2`),
@@ -40,13 +40,11 @@ Whenever a user asks to build an ETABS model from CAD DXF files, fix broken beam
    - Models explicit **Slab Openings (`Opening = True`)**, configurable ribbed/waffle geometry (`Ribs`), `Floor Auto Mesh (Auto Cookie Cut, 0.80 m)`, `Wall Auto Mesh (0.80 m)`, and fixed base restraints.
 2. Call `etabs_apply_code_loads` to apply gravity slab loads (respecting per-story overrides), exact full/partial exterior wall & parapet line loads, Mass Source, **Iterative P-Delta**, dual `±Ecc` Auto Seismic (`EQX/EQX_M/EQY/EQY_M`), Response Spectrum (`RS_X/RS_Y`), Modal (`64` modes), Auto Wind (`WIND_X/WIND_Y`), Concrete Design Preferences, and authentic code-pack ULS/SLS/Envelope combinations (`SBC`, `ACI`, or `ECP 203`).
 
-## Stage 4 — Analysis, Auto-Scaling, QA Audit, Approved Upgrades & Report
-1. Call `etabs_run_and_audit` (works on BOTH newly built models AND any engineer's existing `.edb` model!).
-   - Automatically escalates Modal modes up to `96` if cumulative mass participation `< 90%`,
-   - Automatically scales `RS_X` & `RS_Y` to code-minimum static base shear ratio (`EQX/EQY`),
-   - Computes accurate inelastic story drifts (`ElasticDrift * Cd / Ie`),
-   - Audits all 10 criteria: geometry integrity (`RIGID_ARM`, `RigidZone`, `FrameAutoMesh`, `P-Delta`, `Openings`), solver warnings, modal mass, vertical equilibrium, seismic scaling, story drifts, torsional irregularity, peak service deflections, planted-column axial transfer, punching shear, and concrete beam/column design,
-   - Strictly separates `AnalysisPassed` vs `DesignPassed` (`OverallStatus = PASS | ANALYSIS PASS / DESIGN REVIEW REQUIRED | FAIL`).
+## Stage 4 — Safe Read-Only QA Audit, Opt-In Analysis on Copy, Approved Upgrades & Report
+1. Call `etabs_run_and_audit` (works on BOTH newly built models AND any engineer's existing `.edb` model — **READ-ONLY safe by default!**):
+   - **Read-Only Default (`readOnly=true`, `runAnalysisAndDesign=false`):** Never unlocks, modifies, or saves the original `.edb`.
+   - **Safe Analysis Execution (`runAnalysisAndDesign=true`, `workOnCopy=true`):** Automatically copies the input `.edb` to `<name>_audit_copy.edb` (or `outputEdbPath`) so the engineer's original model remains 100% untouched. Opt-in `allowModelModifications=true` is strictly required before escalating Modal modes or scaling RS cases.
+   - **Zero False-Pass Auditing:** Auto-discovers ANY static seismic (`Quake`) and `ResponseSpectrum` case names by ETABS type, reads `Cd` and `Ie` directly from the model's Auto Seismic table (or `cdOverride`/`ieOverride`), reads active Concrete / Steel / Shear Wall design codes directly from ETABS, tracks Punching Shear `N/C` separately from `Passed`, and NEVER marks empty tables as `PASS` (`OverallStatus = PASS | ANALYSIS PASS / DESIGN REVIEW REQUIRED | INCOMPLETE / NOT FULLY VERIFIED | FAIL`).
 2. **Optional Engineer-Approved Section Upgrade (`etabs_update_sections`):**
    - If columns or beams fail design, present exact failed frame IDs, coordinates, governing combos, and proposed section upgrades to the engineer.
    - ONLY after engineer approval, call `etabs_update_sections` (saves safely to a new `.edb` if desired, auto-enables `RigidZone=Yes` + code modifiers, and logs `modified` events), then re-run `etabs_run_and_audit` to verify improvement.

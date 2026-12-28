@@ -44,7 +44,7 @@ public sealed class CodePacksAndMcpProtocolTests
         Assert.False(initResp!.StartsWith('\uFEFF'));
         var initNode = JsonNode.Parse(initResp!)!.AsObject();
         Assert.Equal("etabs-ai-studio", initNode["result"]!["serverInfo"]!["name"]!.GetValue<string>());
-        Assert.Equal("2.0.0", initNode["result"]!["serverInfo"]!["version"]!.GetValue<string>());
+        Assert.Equal("2.1.0", initNode["result"]!["serverInfo"]!["version"]!.GetValue<string>());
 
         // Notification must return null
         Assert.Null(McpServer.ProcessJsonRpcMessage("""{"jsonrpc":"2.0","method":"notifications/initialized"}"""));
@@ -58,7 +58,46 @@ public sealed class CodePacksAndMcpProtocolTests
         string? callResp = McpServer.ProcessJsonRpcMessage("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"code_list_packs","arguments":{}}}""");
         var callObj = JsonNode.Parse(callResp!)!["result"]!.AsObject();
         Assert.False(callObj["isError"]!.GetValue<bool>());
-        Assert.Contains("sbc-301-304", callObj["content"]![0]!["text"]!.GetValue<string>());
+        string packsText = callObj["content"]![0]!["text"]!.GetValue<string>();
+        Assert.Contains("sbc-301-304", packsText);
+        Assert.Contains("uae-adibc-asce-7", packsText);
+        Assert.Contains("AbuDhabi", packsText);
+    }
+
+    [Fact]
+    public void PrepareSafeAuditPath_ProtectsOriginalFileAcrossModes()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"etabs_safe_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            string orig = Path.Combine(tmp, "Tower.edb");
+            File.WriteAllText(orig, "ORIGINAL-EDB-BYTES");
+
+            // 1. ReadOnly mode: returns original path, zero copy, zero backup
+            var (roPath, roBak) = EtabsAiStudio.Etabs.EtabsQaAuditor.PrepareSafeAuditPath(orig, new AuditOptions { ReadOnly = true, RunAnalysisAndDesign = false });
+            Assert.Equal(Path.GetFullPath(orig), roPath);
+            Assert.Null(roBak);
+            Assert.Single(Directory.GetFiles(tmp));
+
+            // 2. Analyze on Copy (default for RunAnalysisAndDesign=true): creates *_audit_copy.edb, original untouched
+            var (copyPath, copyBak) = EtabsAiStudio.Etabs.EtabsQaAuditor.PrepareSafeAuditPath(orig, new AuditOptions { ReadOnly = false, RunAnalysisAndDesign = true, WorkOnCopy = true });
+            Assert.EndsWith("Tower_audit_copy.edb", copyPath, StringComparison.OrdinalIgnoreCase);
+            Assert.Null(copyBak);
+            Assert.True(File.Exists(copyPath));
+            Assert.Equal("ORIGINAL-EDB-BYTES", File.ReadAllText(orig));
+
+            // 3. Explicit in-place run (WorkOnCopy=false): ALWAYS creates timestamped backup first!
+            var (inPlacePath, bakPath) = EtabsAiStudio.Etabs.EtabsQaAuditor.PrepareSafeAuditPath(orig, new AuditOptions { ReadOnly = false, RunAnalysisAndDesign = true, WorkOnCopy = false });
+            Assert.Equal(Path.GetFullPath(orig), inPlacePath);
+            Assert.NotNull(bakPath);
+            Assert.True(File.Exists(bakPath!));
+            Assert.Equal("ORIGINAL-EDB-BYTES", File.ReadAllText(bakPath!));
+        }
+        finally
+        {
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+        }
     }
 
     [Fact]

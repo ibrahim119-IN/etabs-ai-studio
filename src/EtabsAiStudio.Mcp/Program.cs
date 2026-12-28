@@ -72,23 +72,42 @@ public static class Program
 
                 case "audit-edb":
                 {
-                    if (args.Length < 2) { Console.Error.WriteLine("Usage: etabs-ai-mcp audit-edb <model.edb> [codePackId] [city] [outReportDir] [--event-log <file.events.jsonl>]"); return 2; }
+                    if (args.Length < 2)
+                    {
+                        Console.Error.WriteLine("Usage: etabs-ai-mcp audit-edb <model.edb> [codePackId] [city] [outReportDir] [--run] [--allow-modifications] [--save] [--out-edb <copy.edb>] [--cd <val>] [--ie <val>] [--drift-limit <val>] [--event-log <file.events.jsonl>]");
+                        return 2;
+                    }
                     string edb = args[1];
-                    string codePack = "sbc-301-304";
-                    string city = "Jeddah";
+                    string? codePack = null;
+                    string? city = null;
                     string? outDirArg = null;
                     string? eventLogPath = null;
+                    string? outEdbPath = null;
+                    bool runAnalysis = false;
+                    bool allowMods = false;
+                    bool saveChanges = false;
+                    double? cdOv = null, ieOv = null, driftLimOv = null;
                     var pos = new List<string>();
                     for (int i = 2; i < args.Length; i++)
                     {
-                        if (args[i].Equals("--event-log", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
-                            eventLogPath = args[++i];
-                        else
-                            pos.Add(args[i]);
+                        string a = args[i];
+                        if (a.Equals("--event-log", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) eventLogPath = args[++i];
+                        else if (a.Equals("--out-edb", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) outEdbPath = args[++i];
+                        else if (a.Equals("--code", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) codePack = args[++i];
+                        else if (a.Equals("--city", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) city = args[++i];
+                        else if (a.Equals("--out", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) outDirArg = args[++i];
+                        else if (a.Equals("--cd", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && double.TryParse(args[++i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double cdv)) cdOv = cdv;
+                        else if (a.Equals("--ie", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && double.TryParse(args[++i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double iev)) ieOv = iev;
+                        else if (a.Equals("--drift-limit", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && double.TryParse(args[++i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double dlv)) driftLimOv = dlv;
+                        else if (a.Equals("--run", StringComparison.OrdinalIgnoreCase)) runAnalysis = true;
+                        else if (a.Equals("--read-only", StringComparison.OrdinalIgnoreCase)) runAnalysis = false;
+                        else if (a.Equals("--allow-modifications", StringComparison.OrdinalIgnoreCase)) allowMods = true;
+                        else if (a.Equals("--save", StringComparison.OrdinalIgnoreCase)) saveChanges = true;
+                        else if (!a.StartsWith("--")) pos.Add(a);
                     }
-                    if (pos.Count >= 1) codePack = pos[0];
-                    if (pos.Count >= 2) city = pos[1];
-                    if (pos.Count >= 3) outDirArg = pos[2];
+                    if (string.IsNullOrWhiteSpace(codePack) && pos.Count >= 1) codePack = pos[0];
+                    if (string.IsNullOrWhiteSpace(city) && pos.Count >= 2) city = pos[1];
+                    if (string.IsNullOrWhiteSpace(outDirArg) && pos.Count >= 3) outDirArg = pos[2];
 
                     string outDir = outDirArg ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(edb))!, "etabs_qa_report");
                     Directory.CreateDirectory(outDir);
@@ -97,12 +116,20 @@ public static class Program
                     var auditArgs = new JsonObject
                     {
                         ["edbPath"] = edb,
-                        ["codePackId"] = codePack,
-                        ["city"] = city,
-                        ["runAnalysisAndDesign"] = true,
-                        ["autoScaleResponseSpectrum"] = true,
+                        ["readOnly"] = !runAnalysis,
+                        ["runAnalysisAndDesign"] = runAnalysis,
+                        ["workOnCopy"] = true,
+                        ["allowModelModifications"] = allowMods,
+                        ["autoScaleResponseSpectrum"] = allowMods,
+                        ["saveChanges"] = saveChanges,
                         ["outputAuditJsonPath"] = auditJson
                     };
+                    if (!string.IsNullOrWhiteSpace(codePack)) auditArgs["codePackId"] = codePack;
+                    if (!string.IsNullOrWhiteSpace(city)) auditArgs["city"] = city;
+                    if (!string.IsNullOrWhiteSpace(outEdbPath)) auditArgs["outputEdbPath"] = outEdbPath;
+                    if (cdOv.HasValue) auditArgs["cdOverride"] = cdOv.Value;
+                    if (ieOv.HasValue) auditArgs["ieOverride"] = ieOv.Value;
+                    if (driftLimOv.HasValue) auditArgs["driftLimitOverride"] = driftLimOv.Value;
                     if (!string.IsNullOrWhiteSpace(eventLogPath))
                     {
                         auditArgs["eventLogPath"] = eventLogPath;
@@ -133,6 +160,8 @@ public static class Program
         catch (Exception ex)
         {
             Console.Error.WriteLine($"ERROR: {ex.Message}");
+            if (Environment.GetEnvironmentVariable("ETABS_AI_DEBUG") == "1")
+                Console.Error.WriteLine(ex.ToString());
             return 1;
         }
     }
@@ -143,18 +172,18 @@ public static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-ETABS AI Studio (v2.0.0) — Universal C# (.NET 8) MCP Server & Structural QA Engine for CSI ETABS 20-23
+ETABS AI Studio (v2.1.0) — Universal C# (.NET 8) MCP Server & Safe Structural QA Engine for CSI ETABS 20-23
 
 USAGE:
   etabs-ai-mcp                      Start MCP JSON-RPC 2.0 stdio server (Antigravity / Claude / Cursor / Codex)
   etabs-ai-mcp status               Check installed ETABS versions, live instance, and available code packs
-  etabs-ai-mcp list-codes           List all building code packs (SBC, ACI/ASCE, ECP) and city presets
+  etabs-ai-mcp list-codes           List all building code packs (UAE ADIBC/DM, SBC, ACI/ASCE, ECP) and city presets
   etabs-ai-mcp call <tool> <json>   Invoke any of the 10 MCP tools directly from CLI (pass @file.json for file input)
   etabs-ai-mcp setup [--auto|--client <name>|--all] [--dry-run] [--json]
                                     Auto-connect this tool as a plugin/MCP server in Antigravity,
                                     Claude Desktop/Code, Cursor, Windsurf, Gemini CLI, and Codex
-  etabs-ai-mcp audit-edb <file.edb> [codePackId] [city] [outDir] [--event-log <file.events.jsonl>]
-                                    Run full 10-point QA & building-code audit on an existing ETABS model
+  etabs-ai-mcp audit-edb <file.edb> [codePackId] [city] [outDir] [--run] [--allow-modifications] [--save] [--cd <val>] [--ie <val>]
+                                    Safe READ-ONLY QA audit by default (never overwrites original .edb; --run analyzes a safe copy)
 """);
     }
 }

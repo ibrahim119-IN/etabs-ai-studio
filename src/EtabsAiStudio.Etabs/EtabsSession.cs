@@ -91,7 +91,12 @@ public sealed class EtabsSession : IDisposable
         {
             var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             for (int j = 0; j < nc; j++)
-                dict[fields[j]] = data[i * nc + j] ?? "";
+            {
+                string? key = fields[j];
+                if (string.IsNullOrWhiteSpace(key)) continue;
+                int idx = i * nc + j;
+                dict[key] = (idx < data.Length ? data[idx] : null) ?? "";
+            }
             rows.Add(dict);
         }
         return rows;

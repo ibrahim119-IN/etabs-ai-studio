@@ -8,15 +8,13 @@ using EtabsAiStudio.Core.Reporting;
 namespace EtabsAiStudio.Etabs;
 
 /// <summary>
-/// Full 10-point Structural QA & Building Code Auditor (v2.0.0).
-/// Works BOTH on models built by EtabsAiStudio AND on any existing .edb model an engineer opens!
-/// - Auto-escalates Modal modes until >= 90% mass participation.
-/// - Auto-scales RS_X / RS_Y to static base shear (EQX / EQY).
-/// - Computes accurate inelastic drifts: ElasticDrift * Cd / Ie.
-/// - Audits Geometry (RIGID_ARM, RigidZone, FrameAutoMesh, P-Delta, Openings),
-///   Torsional Irregularity, Punching Shear, Planted Columns, and Column/Beam Design.
-/// - Strictly separates AnalysisPassed vs DesignPassed so OverallPassed NEVER reports PASS
-///   when concrete columns, beams, or punching shear fail design!
+/// Safe, Read-Only-by-Default Structural QA &amp; Building Code Auditor (v2.1.0).
+/// - NEVER overwrites or modifies an engineer's original .edb model unless explicitly opted in.
+/// - In ReadOnly mode (default): zero unlock, zero mode/RS mutations, zero File.Save calls.
+/// - When running analysis on an existing .edb, defaults to a safe working copy (&lt;name&gt;_audit_copy.edb).
+/// - Dynamically discovers ALL static seismic (Quake) &amp; Response Spectrum cases by ETABS type (not hardcoded names).
+/// - Reads active Concrete / Steel / Shear Wall design codes &amp; model Cd/Ie directly from ETABS.
+/// - Audits Concrete Columns, Concrete Beams, Shear Wall Piers, Steel Frames, and Punching Shear (never counting N/C or empty tables as PASS).
 /// </summary>
 public static class EtabsQaAuditor
 {
@@ -25,37 +23,59 @@ public static class EtabsQaAuditor
         CodePack pack,
         string city,
         StructuralModelSpec? spec = null,
-        bool runAnalysisAndDesign = true,
-        bool autoScaleResponseSpectrum = true,
+        AuditOptions? options = null,
+        bool codePackExplicitlyProvided = true,
+        string? originalInputPath = null,
+        string? backupPath = null,
         EventLogWriter? ev = null)
     {
+        options ??= new AuditOptions();
+        bool effectiveReadOnly = options.ReadOnly && !options.RunAnalysisAndDesign;
+        bool allowMutations = !effectiveReadOnly && options.AllowModelModifications;
+
         var sap = session.SapModel;
         sap.SetPresentUnits(eUnits.kN_m_C);
-        string modelPath = sap.GetModelFilename(true);
+        string activeModelPath = sap.GetModelFilename(true);
+        string origPath = string.IsNullOrWhiteSpace(originalInputPath) ? activeModelPath : Path.GetFullPath(originalInputPath);
+        bool onDifferentCopy = !string.IsNullOrWhiteSpace(origPath)
+            && !string.IsNullOrWhiteSpace(activeModelPath)
+            && !string.Equals(Path.GetFullPath(activeModelPath), origPath, StringComparison.OrdinalIgnoreCase);
 
-        ev?.PhaseStart("ETABS Analysis & 10-Point QA Audit", "QA-AUDIT", "ALL");
+        string auditMode = effectiveReadOnly
+            ? "ReadOnly"
+            : (onDifferentCopy ? "AnalyzeOnCopy" : "AnalyzeInPlace");
+
+        ev?.PhaseStart($"ETABS QA Audit ({auditMode})", "QA-AUDIT", "ALL");
 
         var report = new EtabsQaAuditReport
         {
-            ModelPath = modelPath,
+            ModelPath = activeModelPath,
+            OriginalModelPath = origPath,
+            AuditedModelPath = activeModelPath,
+            BackupPath = backupPath,
+            AuditMode = auditMode,
+            ModelModified = false,
+            ModelSaved = false,
+            OriginalModelUntouched = effectiveReadOnly || onDifferentCopy,
             EtabsVersion = session.ProgramVersion,
-            CodePackId = pack.Id,
-            CodePackName = pack.Name,
-            City = city
+            CodePackId = codePackExplicitlyProvided ? pack.Id : "auto-detected",
+            CodePackName = codePackExplicitlyProvided ? pack.Name : "Model-Native (No Code Pack Specified)",
+            City = codePackExplicitlyProvided ? city : "Unspecified",
+            CodePackExplicitlyProvided = codePackExplicitlyProvided
         };
 
-        // 1. Audit Model Geometry Integrity directly from ETABS!
+        // 1. Audit Model Geometry & Material Inventory directly from ETABS
         report.Geometry = AuditGeometry(sap);
         ev?.Check("QA01_GEOM",
-            report.Geometry.RigidArmStubCount == 0 && report.Geometry.RigidZoneOverColumnsEnabled,
+            report.Geometry.RigidArmStubCount == 0 && (report.Geometry.ConcreteColumnCount == 0 || report.Geometry.RigidZoneOverColumnsEnabled),
             "QA-AUDIT", "ALL",
-            $"{report.Geometry.ColumnCount} cols, {report.Geometry.BeamCount} beams, {report.Geometry.SlabCount} slabs, {report.Geometry.OpeningCount} openings | RIGID_ARM={report.Geometry.RigidArmStubCount} | RigidZone={(report.Geometry.RigidZoneOverColumnsEnabled ? "Yes" : "No")} | FrameAutoMesh={(report.Geometry.FrameAutoMeshEnabled ? "Yes" : "No")} | PDelta={(report.Geometry.PDeltaEnabled ? "Yes" : "No")}");
+            $"{report.Geometry.ConcreteColumnCount} conc cols, {report.Geometry.ConcreteBeamCount} conc beams, {report.Geometry.SteelFrameCount} steel frames, {report.Geometry.SlabCount} slabs, {report.Geometry.WallCount} walls | RIGID_ARM={report.Geometry.RigidArmStubCount} | Mode={auditMode}");
 
-        // 2. Run Pass 1 Analysis -> Auto-Escalate Modal Modes & Scale RS if needed
-        double finalSfX = 9.80665 * pack.Seismic.ImportanceIe / pack.Seismic.R;
-        double finalSfY = finalSfX;
+        // 2. Discover ALL load cases by actual ETABS OAPI type (never rely solely on hardcoded names!)
+        var (staticSeismicCases, rsCases, serviceCombos) = DiscoverLoadCasesAndCombos(sap);
 
-        if (runAnalysisAndDesign)
+        // 3. Optional Analysis & Design Execution (STRICTLY skipped in ReadOnly mode!)
+        if (!effectiveReadOnly && options.RunAnalysisAndDesign)
         {
             sap.Analyze.SetRunCaseFlag("", true, true);
             int ret1 = sap.Analyze.RunAnalysis();
@@ -64,64 +84,74 @@ public static class EtabsQaAuditor
 
             SelectAllCasesAndCombos(sap);
 
-            // Check Modal mass & RS scaling
-            var modalPass1 = ReadModal(sap, pack.Seismic.MinModalMassParticipation);
             bool needUnlock = false;
-
-            if (modalPass1.ModesComputed > 0 && !modalPass1.Passed && modalPass1.ModesComputed < 96)
+            if (allowMutations)
             {
-                if (sap.GetModelIsLocked()) sap.SetModelIsLocked(false);
-                sap.LoadCases.ModalEigen.SetNumberModes("Modal", 96, 12);
-                needUnlock = true;
-                ev?.Chat("QA-AUDIT", "ETABS-API", $"Modal mass below {pack.Seismic.MinModalMassParticipation * 100:F0}% ({modalPass1.CumulativeUx * 100:F1}%/{modalPass1.CumulativeUy * 100:F1}%) -> escalating to 96 Eigen modes.");
-            }
-
-            if (autoScaleResponseSpectrum)
-            {
-                var br1 = ReadBaseReactions(sap);
-                double vxEq = Math.Abs(br1.FirstOrDefault(r => r.OutputCase.Equals("EQX", StringComparison.OrdinalIgnoreCase))?.FxKn ?? 0);
-                double vyEq = Math.Abs(br1.FirstOrDefault(r => r.OutputCase.Equals("EQY", StringComparison.OrdinalIgnoreCase))?.FyKn ?? 0);
-                double vxRs = Math.Abs(br1.FirstOrDefault(r => r.OutputCase.Equals("RS_X", StringComparison.OrdinalIgnoreCase))?.FxKn ?? 0);
-                double vyRs = Math.Abs(br1.FirstOrDefault(r => r.OutputCase.Equals("RS_Y", StringComparison.OrdinalIgnoreCase))?.FyKn ?? 0);
-
-                double targetX = vxEq * pack.Seismic.MinRsToStaticBaseShearRatio;
-                double targetY = vyEq * pack.Seismic.MinRsToStaticBaseShearRatio;
-
-                if (vxRs > 0.1 && targetX > 0.1 && Math.Abs(vxRs - targetX) / targetX > 0.01)
+                // Opt-in ONLY: escalate Modal modes if mass participation < code minimum
+                var modalPass1 = ReadModal(sap, pack.Seismic.MinModalMassParticipation);
+                if (modalPass1.ModesComputed > 0 && !modalPass1.Passed && modalPass1.ModesComputed < 96)
                 {
                     if (sap.GetModelIsLocked()) sap.SetModelIsLocked(false);
-                    double curSfX = GetCurrentRsScale(sap, "RS_X", finalSfX);
-                    finalSfX = curSfX * (targetX / vxRs);
-                    SetRsScale(sap, "RS_X", finalSfX);
+                    sap.LoadCases.ModalEigen.SetNumberModes("Modal", 96, 12);
                     needUnlock = true;
+                    report.ModelModified = true;
+                    ev?.Chat("QA-AUDIT", "ETABS-API", $"[Opt-In Mutation] Modal mass below {pack.Seismic.MinModalMassParticipation * 100:F0}% -> escalating Modal modes to 96.");
                 }
-                if (vyRs > 0.1 && targetY > 0.1 && Math.Abs(vyRs - targetY) / targetY > 0.01)
+
+                // Opt-in ONLY: auto-scale discovered Response Spectrum cases to static base shear
+                if (options.AutoScaleResponseSpectrum)
                 {
-                    if (sap.GetModelIsLocked()) sap.SetModelIsLocked(false);
-                    double curSfY = GetCurrentRsScale(sap, "RS_Y", finalSfY);
-                    finalSfY = curSfY * (targetY / vyRs);
-                    SetRsScale(sap, "RS_Y", finalSfY);
-                    needUnlock = true;
-                }
-                if (needUnlock && (vxEq > 0.1 || vyEq > 0.1))
-                {
-                    ev?.Chat("QA-AUDIT", "CODE-ENG", $"Auto-scaling Response Spectrum to {pack.Seismic.MinRsToStaticBaseShearRatio * 100:F0}% static base shear: SF_X={finalSfX:F4}, SF_Y={finalSfY:F4}");
+                    var br1 = ReadBaseReactions(sap);
+                    var preScale = QaAuditEvaluator.EvaluateSeismicScaling(br1, staticSeismicCases, rsCases, pack.Seismic.MinRsToStaticBaseShearRatio);
+                    double targetX = preScale.StaticEqxKn * pack.Seismic.MinRsToStaticBaseShearRatio;
+                    double targetY = preScale.StaticEqyKn * pack.Seismic.MinRsToStaticBaseShearRatio;
+
+                    if (!string.IsNullOrWhiteSpace(preScale.DynamicXCaseName) && preScale.DynamicRsxKn > 0.1 && targetX > 0.1
+                        && Math.Abs(preScale.DynamicRsxKn - targetX) / targetX > 0.01)
+                    {
+                        if (sap.GetModelIsLocked()) sap.SetModelIsLocked(false);
+                        double curSf = GetCurrentRsScale(sap, preScale.DynamicXCaseName, 9.80665 * pack.Seismic.ImportanceIe / pack.Seismic.R);
+                        SetRsScale(sap, preScale.DynamicXCaseName, curSf * (targetX / preScale.DynamicRsxKn));
+                        needUnlock = true;
+                        report.ModelModified = true;
+                    }
+                    if (!string.IsNullOrWhiteSpace(preScale.DynamicYCaseName) && preScale.DynamicRsyKn > 0.1 && targetY > 0.1
+                        && Math.Abs(preScale.DynamicRsyKn - targetY) / targetY > 0.01)
+                    {
+                        if (sap.GetModelIsLocked()) sap.SetModelIsLocked(false);
+                        double curSf = GetCurrentRsScale(sap, preScale.DynamicYCaseName, 9.80665 * pack.Seismic.ImportanceIe / pack.Seismic.R);
+                        SetRsScale(sap, preScale.DynamicYCaseName, curSf * (targetY / preScale.DynamicRsyKn));
+                        needUnlock = true;
+                        report.ModelModified = true;
+                    }
                 }
             }
 
             if (needUnlock)
             {
-                if (!string.IsNullOrWhiteSpace(modelPath)) sap.File.Save(modelPath);
+                if (options.SaveChanges && !string.IsNullOrWhiteSpace(activeModelPath))
+                {
+                    sap.File.Save(activeModelPath);
+                    report.ModelSaved = true;
+                }
                 sap.Analyze.RunAnalysis();
             }
 
-            // Run Concrete Frame Design
-            sap.DesignConcrete.StartDesign();
+            if (report.Geometry.ConcreteColumnCount > 0 || report.Geometry.ConcreteBeamCount > 0)
+                sap.DesignConcrete.StartDesign();
+
+            if (report.Geometry.SteelFrameCount > 0)
+            {
+                try { sap.DesignSteel.StartDesign(); } catch { }
+            }
         }
 
         SelectAllCasesAndCombos(sap);
 
-        // 3. Analysis Messages (Warnings / Errors)
+        // 4. Discover all available database tables in this model/ETABS version
+        var availableTables = GetAvailableTableKeys(sap);
+
+        // 5. Analysis Messages
         var msgs = EtabsSession.GetTableRows(sap, "Analysis Messages");
         foreach (var row in msgs)
         {
@@ -134,107 +164,312 @@ public static class EtabsQaAuditor
         ev?.Check("QA02_SOLVER", report.AnalysisWarningOrErrorCount == 0, "QA-AUDIT", "ALL",
             $"ETABS Solver Warnings/Errors = {report.AnalysisWarningOrErrorCount}");
 
-        // 4. Modal
+        // 6. Modal
         report.Modal = ReadModal(sap, pack.Seismic.MinModalMassParticipation);
         ev?.Check("QA03_MODAL", report.Modal.Passed, "QA-AUDIT", "ALL",
-            $"T1={report.Modal.T1Seconds:F3}s | SumUX={report.Modal.CumulativeUx * 100:F1}%, SumUY={report.Modal.CumulativeUy * 100:F1}% ({report.Modal.ModesComputed} modes)");
+            $"[{report.Modal.Status}] T1={report.Modal.T1Seconds:F3}s | SumUX={report.Modal.CumulativeUx * 100:F1}%, SumUY={report.Modal.CumulativeUy * 100:F1}% ({report.Modal.ModesComputed} modes)");
 
-        // 5. Base Reactions & Seismic Scaling Verification
+        // 7. Base Reactions & Dynamic Seismic Scaling (supports ANY seismic case naming!)
         report.BaseReactions = ReadBaseReactions(sap);
-        double fEqX = Math.Abs(report.BaseReactions.FirstOrDefault(r => r.OutputCase.Equals("EQX", StringComparison.OrdinalIgnoreCase))?.FxKn ?? 0);
-        double fEqY = Math.Abs(report.BaseReactions.FirstOrDefault(r => r.OutputCase.Equals("EQY", StringComparison.OrdinalIgnoreCase))?.FyKn ?? 0);
-        double fRsX = Math.Abs(report.BaseReactions.FirstOrDefault(r => r.OutputCase.Equals("RS_X", StringComparison.OrdinalIgnoreCase))?.FxKn ?? 0);
-        double fRsY = Math.Abs(report.BaseReactions.FirstOrDefault(r => r.OutputCase.Equals("RS_Y", StringComparison.OrdinalIgnoreCase))?.FyKn ?? 0);
-        report.SeismicScaling = new SeismicScalingAudit
-        {
-            StaticEqxKn = fEqX,
-            StaticEqyKn = fEqY,
-            DynamicRsxKn = fRsX,
-            DynamicRsyKn = fRsY,
-            FinalScaleFactorX = GetCurrentRsScale(sap, "RS_X", finalSfX),
-            FinalScaleFactorY = GetCurrentRsScale(sap, "RS_Y", finalSfY),
-            Passed = (fEqX < 0.1 || fRsX >= fEqX * pack.Seismic.MinRsToStaticBaseShearRatio * 0.98) &&
-                     (fEqY < 0.1 || fRsY >= fEqY * pack.Seismic.MinRsToStaticBaseShearRatio * 0.98)
-        };
-        ev?.Check("QA04_SEISMIC", report.SeismicScaling.Passed, "QA-AUDIT", "ALL",
-            $"EQX={fEqX:F1}kN -> RS_X={fRsX:F1}kN | EQY={fEqY:F1}kN -> RS_Y={fRsY:F1}kN");
+        report.SeismicScaling = QaAuditEvaluator.EvaluateSeismicScaling(
+            report.BaseReactions,
+            staticSeismicCases,
+            rsCases,
+            pack.Seismic.MinRsToStaticBaseShearRatio,
+            caseName => GetCurrentRsScale(sap, caseName, 0.0));
+        ev?.Check("QA04_SEISMIC", report.SeismicScaling.Status is CheckStatus.Pass or CheckStatus.NotApplicable, "QA-AUDIT", "ALL",
+            $"[{report.SeismicScaling.Status}] {report.SeismicScaling.StaticXCaseName}={report.SeismicScaling.StaticEqxKn:F1}kN -> {report.SeismicScaling.DynamicXCaseName}={report.SeismicScaling.DynamicRsxKn:F1}kN | {report.SeismicScaling.StaticYCaseName}={report.SeismicScaling.StaticEqyKn:F1}kN -> {report.SeismicScaling.DynamicYCaseName}={report.SeismicScaling.DynamicRsyKn:F1}kN");
 
-        // 6. Story Drifts (accurate inelastic drift = ElasticDrift * Cd / Ie)
-        report.StoryDrifts = ReadStoryDrifts(sap, pack.Seismic.Cd, pack.Seismic.ImportanceIe, pack.Drifts.MaxInelasticStoryDrift);
-        bool driftsOk = report.StoryDrifts.All(d => d.Passed);
+        // 8. Story Drifts using Model Cd/Ie FIRST (Override > Auto Seismic Table > Code Pack Fallback)
+        var autoSeisRows = ReadAutoSeismicRows(sap, availableTables);
+        var (cdUsed, ieUsed, cdSource) = QaAuditEvaluator.ResolveDriftFactors(options, autoSeisRows, pack);
+        double driftLimit = options.DriftLimitOverride.HasValue && options.DriftLimitOverride.Value > 0.001
+            ? options.DriftLimitOverride.Value
+            : pack.Drifts.MaxInelasticStoryDrift;
+
+        report.CdUsed = cdUsed;
+        report.IeUsed = ieUsed;
+        report.CdSource = cdSource;
+
+        var allLateralCases = staticSeismicCases.Concat(rsCases).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var rawDrifts = EtabsSession.GetTableRows(sap, "Story Drifts");
+        var (driftRows, driftStatus) = QaAuditEvaluator.EvaluateStoryDrifts(
+            rawDrifts, allLateralCases, cdUsed, ieUsed, driftLimit, report.Geometry.StoryCount);
+        report.StoryDrifts = driftRows;
+        report.DriftStatus = driftStatus;
+
         double maxDrift = report.StoryDrifts.Count > 0 ? report.StoryDrifts.Max(d => d.InelasticDrift) : 0;
-        ev?.Check("QA05_DRIFT", driftsOk, "QA-AUDIT", "ALL",
-            $"Max Inelastic Drift (Cd/Ie*El) = {maxDrift:F5} vs limit {pack.Drifts.MaxInelasticStoryDrift:F3}");
+        ev?.Check("QA05_DRIFT", driftStatus == CheckStatus.Pass, "QA-AUDIT", "ALL",
+            $"[{driftStatus}] Max Inelastic Drift (Cd={cdUsed:F2}/Ie={ieUsed:F2} [{cdSource}]) = {maxDrift:F5} vs {driftLimit:F3}");
 
-        // 7. Torsional Irregularity (Max / Avg Drift)
-        report.TorsionalChecks = ReadTorsionalIrregularity(sap, pack.Drifts.MaxTorsionalIrregularityRatio, pack.Drifts.ExtremeTorsionalIrregularityRatio);
+        // 9. Torsional Irregularity
+        var rawTor = EtabsSession.GetTableRows(sap, "Story Max Over Avg Drifts");
+        report.TorsionalChecks = QaAuditEvaluator.EvaluateTorsionalIrregularity(
+            rawTor, allLateralCases, pack.Drifts.MaxTorsionalIrregularityRatio, pack.Drifts.ExtremeTorsionalIrregularityRatio);
         double maxTor = report.TorsionalChecks.Count > 0 ? report.TorsionalChecks.Max(t => t.Ratio) : 0;
         bool torRegular = report.TorsionalChecks.All(t => t.Classification == "Regular");
         ev?.Check("QA06_TORSION", torRegular, "QA-AUDIT", "ALL",
             $"Peak Max/Avg Drift Ratio = {maxTor:F2}", isWarning: !torRegular);
 
-        // 8. Peak Serviceability Deflections & Planted Columns Transfer
-        report.PeakDeflections = ReadPeakDeflections(sap);
+        // 10. Peak Serviceability Deflections & Planted Columns Transfer
+        report.PeakDeflections = ReadPeakDeflections(sap, serviceCombos);
         if (spec != null)
-            report.PlantedColumns = ReadPlantedColumns(sap, spec);
+            report.PlantedColumns = ReadPlantedColumns(sap, spec, serviceCombos);
 
-        // 9. Concrete Beam, Column & Punching Shear Design Summaries
-        string designCode = pack.EtabsConcreteDesignCode;
-        report.BeamDesign = ReadFrameDesign(sap, $"Concrete Beam Design Summary - {designCode}", isBeam: true);
-        report.ColumnDesign = ReadFrameDesign(sap, $"Concrete Column Design Summary - {designCode}", isBeam: false);
-        report.PunchingShear = ReadPunchingShear(sap);
+        // 11. Active Design Codes + Concrete Columns/Beams, Shear Wall Piers, Steel Frames & Punching Shear
+        string activeConcCode = "";
+        try { sap.DesignConcrete.GetCode(ref activeConcCode); } catch { }
+        if (string.IsNullOrWhiteSpace(activeConcCode)) activeConcCode = pack.EtabsConcreteDesignCode;
+        report.ActiveConcreteDesignCode = activeConcCode;
 
-        ev?.Check("QA07_COL_DESIGN", report.ColumnDesign.Failed == 0, "QA-AUDIT", "ALL",
-            $"Columns: {report.ColumnDesign.Passed}/{report.ColumnDesign.Total} PASS ({report.ColumnDesign.Failed} need upgrade)",
-            entities: report.ColumnDesign.Failures.Count > 0
-                ? string.Join(",", report.ColumnDesign.Failures.Take(12).Select(f => f.UniqueName))
-                : null,
-            isWarning: report.ColumnDesign.Failed > 0);
+        string activeSteelCode = "";
+        try { sap.DesignSteel.GetCode(ref activeSteelCode); } catch { }
+        report.ActiveSteelDesignCode = activeSteelCode;
 
-        ev?.Check("QA08_BEAM_DESIGN", report.BeamDesign.Failed == 0, "QA-AUDIT", "ALL",
-            $"Beams: {report.BeamDesign.Passed}/{report.BeamDesign.Total} PASS ({report.BeamDesign.Failed} warnings, J={pack.Modifiers.BeamJ:F1})",
-            entities: report.BeamDesign.Failures.Count > 0
-                ? string.Join(",", report.BeamDesign.Failures.Take(12).Select(f => f.UniqueName))
-                : null,
-            isWarning: report.BeamDesign.Failed > 0);
+        string? beamTableKey = ResolveDesignTableKey(availableTables, "Concrete Beam Design Summary - ", activeConcCode, pack.EtabsConcreteDesignCode);
+        string? colTableKey = ResolveDesignTableKey(availableTables, "Concrete Column Design Summary - ", activeConcCode, pack.EtabsConcreteDesignCode);
+        string? wallTableKey = ResolveDesignTableKey(availableTables, "Shear Wall Pier Design Summary - ", activeConcCode, pack.EtabsConcreteDesignCode);
+        string? steelTableKey = ResolveDesignTableKey(availableTables, "Steel Frame Design Summary - ", activeSteelCode, "");
 
-        if (report.PunchingShear.Total > 0)
+        report.ActiveShearWallDesignCode = !string.IsNullOrWhiteSpace(wallTableKey)
+            ? wallTableKey.Replace("Shear Wall Pier Design Summary - ", "", StringComparison.OrdinalIgnoreCase).Trim()
+            : activeConcCode;
+
+        var beamRows = !string.IsNullOrWhiteSpace(beamTableKey) ? EtabsSession.GetTableRows(sap, beamTableKey) : [];
+        var colRows = !string.IsNullOrWhiteSpace(colTableKey) ? EtabsSession.GetTableRows(sap, colTableKey) : [];
+        var wallRows = !string.IsNullOrWhiteSpace(wallTableKey) ? EtabsSession.GetTableRows(sap, wallTableKey) : [];
+        var steelRows = !string.IsNullOrWhiteSpace(steelTableKey) ? EtabsSession.GetTableRows(sap, steelTableKey) : [];
+
+        report.BeamDesign = QaAuditEvaluator.EvaluateFrameDesignTable(
+            beamRows, report.Geometry.ConcreteBeamCount, activeConcCode, isBeam: true, fn => LocateFrame(sap, fn, isBeam: true));
+        report.ColumnDesign = QaAuditEvaluator.EvaluateFrameDesignTable(
+            colRows, report.Geometry.ConcreteColumnCount, activeConcCode, isBeam: false, fn => LocateFrame(sap, fn, isBeam: false));
+        report.ShearWallDesign = QaAuditEvaluator.EvaluateShearWallDesignTable(
+            wallRows, report.Geometry.WallCount, report.ActiveShearWallDesignCode);
+        report.SteelFrameDesign = QaAuditEvaluator.EvaluateFrameDesignTable(
+            steelRows, report.Geometry.SteelFrameCount, string.IsNullOrWhiteSpace(activeSteelCode) ? "Steel" : activeSteelCode, isBeam: false, fn => LocateFrame(sap, fn, isBeam: true));
+
+        var punchRows = ReadPunchingShearRows(sap, availableTables);
+        report.PunchingShear = QaAuditEvaluator.EvaluatePunchingShear(punchRows, report.Geometry.SlabCount, report.Geometry.ColumnCount);
+
+        ev?.Check("QA07_COL_DESIGN", report.ColumnDesign.PassedCheck, "QA-AUDIT", "ALL",
+            $"[{report.ColumnDesign.Status}] Concrete Columns ({activeConcCode}): {report.ColumnDesign.Passed}/{report.ColumnDesign.Total} PASS ({report.ColumnDesign.Failed} failed)",
+            isWarning: !report.ColumnDesign.PassedCheck);
+
+        ev?.Check("QA08_BEAM_DESIGN", report.BeamDesign.PassedCheck, "QA-AUDIT", "ALL",
+            $"[{report.BeamDesign.Status}] Concrete Beams ({activeConcCode}): {report.BeamDesign.Passed}/{report.BeamDesign.Total} PASS ({report.BeamDesign.Failed} failed)",
+            isWarning: !report.BeamDesign.PassedCheck);
+
+        if (report.Geometry.WallCount > 0 || report.ShearWallDesign.Total > 0)
         {
-            ev?.Check("QA09_PUNCHING", report.PunchingShear.Failed == 0, "QA-AUDIT", "ALL",
-                $"Punching Shear: {report.PunchingShear.Passed}/{report.PunchingShear.Total} PASS (max ratio {report.PunchingShear.MaxRatio:F2})",
-                isWarning: report.PunchingShear.Failed > 0);
+            ev?.Check("QA09_SHEAR_WALL", report.ShearWallDesign.PassedCheck, "QA-AUDIT", "ALL",
+                $"[{report.ShearWallDesign.Status}] Shear Wall Piers: {report.ShearWallDesign.Passed}/{report.ShearWallDesign.Total} PASS ({report.ShearWallDesign.Failed} failed)",
+                isWarning: !report.ShearWallDesign.PassedCheck);
         }
 
-        // 10. Split Analysis vs Design Verdict & Engineering Recommendations
-        BuildRecommendations(report, pack);
-        report.AnalysisPassed =
-            report.AnalysisWarningOrErrorCount == 0 &&
-            report.Geometry.RigidArmStubCount == 0 &&
-            report.Modal.Passed &&
-            report.SeismicScaling.Passed &&
-            report.StoryDrifts.All(d => d.Passed);
+        if (report.Geometry.SteelFrameCount > 0 || report.SteelFrameDesign.Total > 0)
+        {
+            ev?.Check("QA10_STEEL_DESIGN", report.SteelFrameDesign.PassedCheck, "QA-AUDIT", "ALL",
+                $"[{report.SteelFrameDesign.Status}] Steel Frames ({report.ActiveSteelDesignCode}): {report.SteelFrameDesign.Passed}/{report.SteelFrameDesign.Total} PASS ({report.SteelFrameDesign.Failed} failed)",
+                isWarning: !report.SteelFrameDesign.PassedCheck);
+        }
 
-        report.DesignPassed =
-            report.ColumnDesign.Failed == 0 &&
-            report.BeamDesign.Failed == 0 &&
-            report.PunchingShear.Failed == 0;
+        ev?.Check("QA11_PUNCHING", report.PunchingShear.Status is CheckStatus.Pass or CheckStatus.NotApplicable, "QA-AUDIT", "ALL",
+            $"[{report.PunchingShear.Status}] Punching Shear: {report.PunchingShear.Passed} PASS, {report.PunchingShear.Failed} FAIL, {report.PunchingShear.NotCalculated} N/C (max {report.PunchingShear.MaxRatio:F2})",
+            isWarning: report.PunchingShear.Status is CheckStatus.Warning or CheckStatus.NotEvaluated or CheckStatus.NotCalculated);
 
-        report.OverallPassed = report.AnalysisPassed && report.DesignPassed;
-        report.OverallStatus = report.OverallPassed
-            ? "PASS"
-            : (report.AnalysisPassed ? "ANALYSIS PASS / DESIGN REVIEW REQUIRED" : "FAIL");
+        // 12. Strict Split Verdict & Recommendations (ZERO False Passes!)
+        QaAuditEvaluator.ComputeVerdictAndRecommendations(report, pack);
 
         ev?.Chat("QA-AUDIT", "ALL",
-            $"Verdict: {report.OverallStatus} | Analysis={(report.AnalysisPassed ? "PASS" : "FAIL")} | Cols={report.ColumnDesign.Passed}/{report.ColumnDesign.Total} | Beams={report.BeamDesign.Passed}/{report.BeamDesign.Total}");
+            $"Verdict: {report.OverallStatus} | Mode={report.AuditMode} | Analysis={(report.AnalysisPassed ? "PASS" : "FAIL")} | Design={(report.DesignPassed ? "PASS" : "REVIEW")}");
         ev?.PhaseEnd(report.OverallPassed ? "Committed" : "ReviewRequired", report.OverallStatus);
 
-        if (!string.IsNullOrWhiteSpace(modelPath))
+        // 13. STRICT SAVE GUARD: NEVER save in ReadOnly mode! Only save if explicitly requested on a non-ReadOnly run.
+        if (!effectiveReadOnly && options.SaveChanges && !string.IsNullOrWhiteSpace(activeModelPath))
         {
             sap.View.RefreshView(0, false);
-            sap.File.Save(modelPath);
+            sap.File.Save(activeModelPath);
+            report.ModelSaved = true;
+            if (!onDifferentCopy) report.OriginalModelUntouched = false;
         }
 
         return report;
+    }
+
+    /// <summary>
+    /// Creates a safe working copy or timestamped backup of an .edb file BEFORE opening it for non-readonly work.
+    /// </summary>
+    public static (string TargetEdbPath, string? BackupPath) PrepareSafeAuditPath(string inputEdbPath, AuditOptions options)
+    {
+        string origFull = Path.GetFullPath(inputEdbPath);
+        bool effectiveReadOnly = options.ReadOnly && !options.RunAnalysisAndDesign;
+        if (effectiveReadOnly)
+            return (origFull, null);
+
+        if (!string.IsNullOrWhiteSpace(options.OutputEdbPath))
+        {
+            string outFull = Path.GetFullPath(options.OutputEdbPath);
+            if (!string.Equals(outFull, origFull, StringComparison.OrdinalIgnoreCase))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(outFull)!);
+                File.Copy(origFull, outFull, overwrite: true);
+                return (outFull, null);
+            }
+        }
+
+        if (options.WorkOnCopy)
+        {
+            string dir = Path.GetDirectoryName(origFull)!;
+            string stem = Path.GetFileNameWithoutExtension(origFull);
+            string ext = Path.GetExtension(origFull);
+            string copyPath = Path.Combine(dir, $"{stem}_audit_copy{ext}");
+            File.Copy(origFull, copyPath, overwrite: true);
+            return (copyPath, null);
+        }
+
+        // In-place non-readonly run: ALWAYS create a timestamped backup first!
+        string bakDir = Path.GetDirectoryName(origFull)!;
+        string bakStem = Path.GetFileNameWithoutExtension(origFull);
+        string bakExt = Path.GetExtension(origFull);
+        string bakPath = Path.Combine(bakDir, $"{bakStem}.backup_{DateTime.Now:yyyyMMdd_HHmmss}{bakExt}");
+        File.Copy(origFull, bakPath, overwrite: true);
+        return (origFull, bakPath);
+    }
+
+    private static (List<string> StaticSeismic, List<string> ResponseSpectrum, List<string> ServiceCombos) DiscoverLoadCasesAndCombos(cSapModel sap)
+    {
+        var staticSeis = new List<string>();
+        var rsCases = new List<string>();
+        var servCombos = new List<string>();
+
+        int nLc = 0; string[] lcNames = Array.Empty<string>();
+        if (sap.LoadCases.GetNameList(ref nLc, ref lcNames) == 0 && lcNames != null)
+        {
+            foreach (var name in lcNames)
+            {
+                eLoadCaseType cType = eLoadCaseType.LinearStatic;
+                int subType = 0, dOpt = 0, auto = 0;
+                eLoadPatternType dType = eLoadPatternType.Other;
+                if (sap.LoadCases.GetTypeOAPI_1(name, ref cType, ref subType, ref dType, ref dOpt, ref auto) == 0)
+                {
+                    if (cType == eLoadCaseType.ResponseSpectrum)
+                        rsCases.Add(name);
+                    else if (cType == eLoadCaseType.LinearStatic && dType == eLoadPatternType.Quake)
+                        staticSeis.Add(name);
+                }
+            }
+        }
+
+        // Cross-check LoadPatterns in case LinearStatic case wasn't tagged with DesignType=Quake
+        int nLp = 0; string[] lpNames = Array.Empty<string>();
+        if (sap.LoadPatterns.GetNameList(ref nLp, ref lpNames) == 0 && lpNames != null)
+        {
+            foreach (var lp in lpNames)
+            {
+                eLoadPatternType lt = eLoadPatternType.Other;
+                if (sap.LoadPatterns.GetLoadType(lp, ref lt) == 0 && lt == eLoadPatternType.Quake)
+                {
+                    if (!staticSeis.Contains(lp, StringComparer.OrdinalIgnoreCase))
+                        staticSeis.Add(lp);
+                }
+            }
+        }
+
+        int nCo = 0; string[] coNames = Array.Empty<string>();
+        if (sap.RespCombo.GetNameList(ref nCo, ref coNames) == 0 && coNames != null)
+        {
+            foreach (var cn in coNames)
+            {
+                string u = cn.ToUpperInvariant();
+                if (u.Contains("SERV") || u.Contains("SLS") || u == "D+L" || u == "DL" || u == "D+L+SDL")
+                    servCombos.Add(cn);
+            }
+        }
+
+        return (staticSeis, rsCases, servCombos);
+    }
+
+    private static List<string> GetAvailableTableKeys(cSapModel sap)
+    {
+        int n = 0;
+        string[] keys = Array.Empty<string>(), names = Array.Empty<string>();
+        int[] importTypes = Array.Empty<int>();
+        try
+        {
+            if (sap.DatabaseTables.GetAvailableTables(ref n, ref keys, ref names, ref importTypes) == 0 && keys != null)
+                return keys.Where(k => !string.IsNullOrWhiteSpace(k)).ToList();
+        }
+        catch { }
+        return [];
+    }
+
+    private static List<Dictionary<string, string>> ReadAutoSeismicRows(cSapModel sap, List<string> availableTables)
+    {
+        var allRows = new List<Dictionary<string, string>>();
+        var candidates = availableTables
+            .Where(t => t.StartsWith("Load Pattern Definitions - Auto Seismic", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (candidates.Count == 0)
+        {
+            candidates.AddRange([
+                "Load Pattern Definitions - Auto Seismic - ASCE 7-22",
+                "Load Pattern Definitions - Auto Seismic - ASCE 7-16",
+                "Load Pattern Definitions - Auto Seismic - ASCE 7-10",
+                "Load Pattern Definitions - Auto Seismic - Eurocode 8 2004",
+                "Load Pattern Definitions - Auto Seismic - UBC 97"
+            ]);
+        }
+
+        foreach (var tbl in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var rows = EtabsSession.GetTableRows(sap, tbl);
+            if (rows.Count > 0) allRows.AddRange(rows);
+        }
+        return allRows;
+    }
+
+    private static string? ResolveDesignTableKey(List<string> availableTables, string prefix, string primaryCode, string fallbackCode)
+    {
+        if (!string.IsNullOrWhiteSpace(primaryCode))
+        {
+            string exact = prefix + primaryCode;
+            var hit = availableTables.FirstOrDefault(t => t.Equals(exact, StringComparison.OrdinalIgnoreCase));
+            if (hit != null) return hit;
+        }
+        if (!string.IsNullOrWhiteSpace(fallbackCode))
+        {
+            string exact = prefix + fallbackCode;
+            var hit = availableTables.FirstOrDefault(t => t.Equals(exact, StringComparison.OrdinalIgnoreCase));
+            if (hit != null) return hit;
+        }
+        var anyPrefix = availableTables.FirstOrDefault(t => t.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+        if (anyPrefix != null) return anyPrefix;
+
+        return !string.IsNullOrWhiteSpace(primaryCode) ? prefix + primaryCode : null;
+    }
+
+    private static List<Dictionary<string, string>> ReadPunchingShearRows(cSapModel sap, List<string> availableTables)
+    {
+        var candidates = new List<string>
+        {
+            "Concrete Slab Design - Punching Shear Data",
+            "Concrete Slab Design - Punching Shear",
+            "Punching Shear Check"
+        };
+        foreach (var t in availableTables.Where(k => k.Contains("Punching", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (!candidates.Contains(t, StringComparer.OrdinalIgnoreCase))
+                candidates.Add(t);
+        }
+
+        foreach (var key in candidates)
+        {
+            var rows = EtabsSession.GetTableRows(sap, key);
+            if (rows.Count > 0) return rows;
+        }
+        return [];
     }
 
     private static ModelGeometryAudit AuditGeometry(cSapModel sap)
@@ -248,9 +483,30 @@ public static class EtabsQaAuditor
         sap.Story.GetStories_2(ref baseEl, ref nSt, ref sN, ref sEl, ref sH, ref m, ref sim, ref sp, ref spH, ref col);
         g.StoryCount = nSt;
 
+        // Cache section -> eMatType so we accurately distinguish Concrete vs Steel frames!
+        var secMatCache = new Dictionary<string, eMatType>(StringComparer.OrdinalIgnoreCase);
+        eMatType GetSectionMatType(string secName)
+        {
+            if (string.IsNullOrWhiteSpace(secName)) return eMatType.Concrete;
+            if (secMatCache.TryGetValue(secName, out var cached)) return cached;
+            eMatType mt = eMatType.Concrete;
+            try
+            {
+                string matName = "";
+                if (sap.PropFrame.GetMaterial(secName, ref matName) == 0 && !string.IsNullOrWhiteSpace(matName))
+                {
+                    int sym = 0;
+                    sap.PropMaterial.GetTypeOAPI(matName, ref mt, ref sym);
+                }
+            }
+            catch { }
+            secMatCache[secName] = mt;
+            return mt;
+        }
+
         int nF = 0; string[] fNames = Array.Empty<string>();
         sap.FrameObj.GetNameList(ref nF, ref fNames);
-        var usedColSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedConcColSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var beamNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var fn in fNames)
         {
@@ -261,16 +517,26 @@ public static class EtabsQaAuditor
             sap.PointObj.GetCoordCartesian(p1, ref x1, ref y1, ref z1, "Global");
             sap.PointObj.GetCoordCartesian(p2, ref x2, ref y2, ref z2, "Global");
 
+            eMatType matType = GetSectionMatType(prop);
+            bool isSteel = matType is eMatType.Steel or eMatType.ColdFormed;
             bool isVert = Math.Abs(x1 - x2) < 0.02 && Math.Abs(y1 - y2) < 0.02 && Math.Abs(z2 - z1) > 0.2;
+
+            if (isSteel) g.SteelFrameCount++;
+
             if (isVert)
             {
                 g.ColumnCount++;
-                if (!string.IsNullOrWhiteSpace(prop)) usedColSections.Add(prop);
+                if (matType == eMatType.Concrete)
+                {
+                    g.ConcreteColumnCount++;
+                    if (!string.IsNullOrWhiteSpace(prop)) usedConcColSections.Add(prop);
+                }
             }
             else
             {
                 g.BeamCount++;
                 beamNames.Add(fn);
+                if (matType == eMatType.Concrete) g.ConcreteBeamCount++;
                 double len = Math.Sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
                 if (prop.Contains("RIGID", StringComparison.OrdinalIgnoreCase)) g.RigidArmStubCount++;
                 if (len < 0.70) g.ShortBeamUnder70CmCount++;
@@ -293,21 +559,16 @@ public static class EtabsQaAuditor
             else if (ori == eAreaDesignOrientation.Floor) g.SlabCount++;
         }
 
-        // Check RigidZone Over Columns ONLY on rectangular concrete sections actually assigned to vertical columns
         var secRows = EtabsSession.GetTableRows(sap, "Frame Section Property Definitions - Concrete Rectangular");
-        var colSecRows = secRows.Where(r => usedColSections.Contains(r.GetValueOrDefault("Name", ""))).ToList();
-        if (colSecRows.Count == 0 && usedColSections.Count == 0)
-            colSecRows = secRows.Where(r => r.GetValueOrDefault("DesignType", "").Equals("Column", StringComparison.OrdinalIgnoreCase)
-                && !r.GetValueOrDefault("Name", "").Equals("ConcCol", StringComparison.OrdinalIgnoreCase)).ToList();
+        var colSecRows = secRows.Where(r => usedConcColSections.Contains(r.GetValueOrDefault("Name", ""))).ToList();
         g.RigidZoneOverColumnsEnabled = colSecRows.Count == 0
-            ? (g.ColumnCount > 0) // circular-only columns
+            ? (g.ConcreteColumnCount > 0)
             : colSecRows.All(r => r.GetValueOrDefault("RigidZone", "").Equals("Yes", StringComparison.OrdinalIgnoreCase));
 
         var eloRows = EtabsSession.GetTableRows(sap, "Frame Assignments - End Length Offsets");
         if (eloRows.Count > 0)
             g.EndLengthRigidZoneFactor = eloRows.Select(r => ParseD(r.GetValueOrDefault("RigidFact", "0"))).Max();
 
-        // Verify Frame Auto Mesh on beams via DatabaseTable
         var famRows = EtabsSession.GetTableRows(sap, "Frame Assignments - Frame Auto Mesh Options");
         if (beamNames.Count > 0 && famRows.Count > 0)
         {
@@ -318,7 +579,6 @@ public static class EtabsQaAuditor
             g.FrameAutoMeshEnabled = meshedBeams >= Math.Max(1, beamNames.Count / 2);
         }
 
-        // Verify P-Delta status (exact ETABS 20-23 key: "P-Delta Option Definition")
         var pdRows = EtabsSession.GetTableRows(sap, "P-Delta Option Definition");
         g.PDeltaEnabled = pdRows.Any(r =>
         {
@@ -330,7 +590,7 @@ public static class EtabsQaAuditor
 
         if (g.RigidArmStubCount > 0) g.Findings.Add($"Detected {g.RigidArmStubCount} artificial RIGID_ARM stub elements.");
         if (g.ShortBeamUnder70CmCount > 0) g.Findings.Add($"Detected {g.ShortBeamUnder70CmCount} micro-beam segments shorter than 0.70 m.");
-        if (!g.RigidZoneOverColumnsEnabled) g.Findings.Add("Rigid Zone Over Columns is NOT enabled on all column sections.");
+        if (g.ConcreteColumnCount > 0 && !g.RigidZoneOverColumnsEnabled) g.Findings.Add("Rigid Zone Over Columns is NOT enabled on all rectangular concrete column sections.");
         if (g.EndLengthRigidZoneFactor <= 0.001) g.Findings.Add("End Length Offsets Rigid Zone Factor is 0 (recommended 0.50 per ACI/SBC).");
         if (g.BeamCount > 0 && !g.FrameAutoMeshEnabled) g.Findings.Add("Frame Auto Mesh (AtIntJoints / AtIntersect) is not verified on beams.");
         if (!g.PDeltaEnabled) g.Findings.Add("Iterative P-Delta analysis option is not enabled.");
@@ -375,58 +635,13 @@ public static class EtabsQaAuditor
         return result;
     }
 
-    private static List<StoryDriftRow> ReadStoryDrifts(cSapModel sap, double cd, double ie, double limit)
+    private static List<DeflectionRow> ReadPeakDeflections(cSapModel sap, List<string> serviceCombos)
     {
-        double factor = cd / Math.Max(1.0, ie);
-        var rows = EtabsSession.GetTableRows(sap, "Story Drifts")
-            .Where(r => r.GetValueOrDefault("OutputCase", "") is "EQX" or "EQX_M" or "EQY" or "EQY_M" or "RS_X" or "RS_Y")
-            .ToList();
-        var list = new List<StoryDriftRow>();
-        foreach (var grp in rows.GroupBy(r => r.GetValueOrDefault("Story", "")))
-        {
-            var peak = grp.OrderByDescending(r => ParseD(r.GetValueOrDefault("Drift", "0"))).First();
-            double el = ParseD(peak.GetValueOrDefault("Drift", "0"));
-            list.Add(new StoryDriftRow
-            {
-                Story = grp.Key,
-                GoverningCase = peak.GetValueOrDefault("OutputCase", ""),
-                Direction = peak.GetValueOrDefault("Direction", ""),
-                ElasticDrift = el,
-                InelasticDrift = el * factor,
-                Limit = limit
-            });
-        }
-        return list;
-    }
+        var servSet = new HashSet<string>(serviceCombos, StringComparer.OrdinalIgnoreCase);
+        if (servSet.Count == 0) { servSet.Add("SERV_DL"); servSet.Add("SBC_SERV_DL"); servSet.Add("Dead"); }
 
-    private static List<TorsionalIrregularityRow> ReadTorsionalIrregularity(cSapModel sap, double regLim, double extLim)
-    {
-        var rows = EtabsSession.GetTableRows(sap, "Story Max Over Avg Drifts")
-            .Where(r => r.GetValueOrDefault("OutputCase", "") is "EQX" or "EQX_M" or "EQY" or "EQY_M" or "RS_X" or "RS_Y")
-            .ToList();
-        var list = new List<TorsionalIrregularityRow>();
-        foreach (var grp in rows.GroupBy(r => r.GetValueOrDefault("Story", "")))
-        {
-            var peak = grp.OrderByDescending(r => ParseD(r.GetValueOrDefault("Ratio", "0"))).First();
-            double ratio = ParseD(peak.GetValueOrDefault("Ratio", "0"));
-            list.Add(new TorsionalIrregularityRow
-            {
-                Story = grp.Key,
-                LoadCase = peak.GetValueOrDefault("OutputCase", ""),
-                Direction = peak.GetValueOrDefault("Direction", ""),
-                MaxDrift = ParseD(peak.GetValueOrDefault("Max Drift", "0")),
-                AvgDrift = ParseD(peak.GetValueOrDefault("Avg Drift", "0")),
-                Ratio = ratio,
-                Classification = ratio > extLim ? "Extreme Irregular" : (ratio > regLim ? "Torsionally Irregular" : "Regular")
-            });
-        }
-        return list;
-    }
-
-    private static List<DeflectionRow> ReadPeakDeflections(cSapModel sap)
-    {
         var rows = EtabsSession.GetTableRows(sap, "Joint Displacements")
-            .Where(r => r.GetValueOrDefault("OutputCase", "") is "SERV_DL" or "SBC_SERV_DL")
+            .Where(r => servSet.Contains(r.GetValueOrDefault("OutputCase", "")))
             .OrderBy(r => ParseD(r.GetValueOrDefault("Uz", "0")))
             .Take(5)
             .ToList();
@@ -448,7 +663,7 @@ public static class EtabsQaAuditor
         return list;
     }
 
-    private static List<PlantedColumnCheckRow> ReadPlantedColumns(cSapModel sap, StructuralModelSpec spec)
+    private static List<PlantedColumnCheckRow> ReadPlantedColumns(cSapModel sap, StructuralModelSpec spec, List<string> serviceCombos)
     {
         var plantedTargets = new List<(string StoryAbove, ColumnSpec Col)>();
         for (int i = 0; i < spec.Stories.Count - 1; i++)
@@ -459,12 +674,14 @@ public static class EtabsQaAuditor
         }
         if (plantedTargets.Count == 0) return [];
 
+        var servSet = new HashSet<string>(serviceCombos, StringComparer.OrdinalIgnoreCase);
+        servSet.Add("SERV_DL"); servSet.Add("SBC_SERV_DL"); servSet.Add("Dead");
+
         var colForces = EtabsSession.GetTableRows(sap, "Element Forces - Columns")
-            .Where(r => r.GetValueOrDefault("OutputCase", "") is "SERV_DL" or "SBC_SERV_DL" or "Dead")
+            .Where(r => servSet.Contains(r.GetValueOrDefault("OutputCase", "")))
             .ToList();
         if (colForces.Count == 0) return [];
 
-        // Map frame UniqueName -> (story, x, y)
         int nF = 0; string[] fNames = Array.Empty<string>();
         sap.FrameObj.GetNameList(ref nF, ref fNames);
         var frameCoords = new Dictionary<string, (double X, double Y)>(StringComparer.OrdinalIgnoreCase);
@@ -504,116 +721,25 @@ public static class EtabsQaAuditor
         return results;
     }
 
-    private static PunchingShearAudit ReadPunchingShear(cSapModel sap)
+    private static (double LengthM, string Location) LocateFrame(cSapModel sap, string uniqueName, bool isBeam)
     {
-        var rows = EtabsSession.GetTableRows(sap, "Concrete Slab Design - Punching Shear Data");
-        if (rows.Count == 0)
-            rows = EtabsSession.GetTableRows(sap, "Concrete Slab Design - Punching Shear");
-        if (rows.Count == 0)
-            rows = EtabsSession.GetTableRows(sap, "Punching Shear Check");
-
-        var audit = new PunchingShearAudit();
-        foreach (var r in rows)
+        try
         {
-            string pt = r.GetValueOrDefault("UniqueName", r.GetValueOrDefault("Point", ""));
-            if (string.IsNullOrWhiteSpace(pt)) continue;
-            string ratioStr = r.GetValueOrDefault("Ratio", r.GetValueOrDefault("D/C Ratio", r.GetValueOrDefault("Status", "")));
-            string status = r.GetValueOrDefault("Status", "");
-            double ratio = ParseD(ratioStr);
-            bool isNc = ratioStr.Contains("N/C", StringComparison.OrdinalIgnoreCase) ||
-                        status.Contains("N/C", StringComparison.OrdinalIgnoreCase);
-
-            audit.Total++;
-            if (ratio > audit.MaxRatio) audit.MaxRatio = Math.Round(ratio, 3);
-            bool failed = ratio > 1.0001 || status.Contains("Over", StringComparison.OrdinalIgnoreCase) || status.Contains("Fail", StringComparison.OrdinalIgnoreCase);
-            if (failed && !isNc)
+            string p1 = "", p2 = "";
+            if (sap.FrameObj.GetPoints(uniqueName, ref p1, ref p2) == 0)
             {
-                audit.Failed++;
-                audit.Failures.Add(new PunchingShearFailure
-                {
-                    Story = r.GetValueOrDefault("Story", ""),
-                    PointName = pt,
-                    Ratio = Math.Round(ratio, 3),
-                    Status = string.IsNullOrWhiteSpace(status) ? $"Ratio {ratio:F2} > 1.00" : status
-                });
-            }
-            else
-            {
-                audit.Passed++;
-            }
-        }
-        return audit;
-    }
-
-    private static FrameDesignAudit ReadFrameDesign(cSapModel sap, string tableKey, bool isBeam)
-    {
-        var rows = EtabsSession.GetTableRows(sap, tableKey);
-        if (rows.Count == 0 && tableKey.Contains("ACI 318-19"))
-            rows = EtabsSession.GetTableRows(sap, tableKey.Replace("ACI 318-19", "ACI 318-14"));
-
-        var audit = new FrameDesignAudit();
-        foreach (var grp in rows.GroupBy(r => r.GetValueOrDefault("UniqueName", "")))
-        {
-            if (string.IsNullOrWhiteSpace(grp.Key)) continue;
-            audit.Total++;
-            var errs = grp.Where(r =>
-            {
-                string msg = r.GetValueOrDefault("ErrMsg", "");
-                return !string.IsNullOrWhiteSpace(msg) && !msg.Equals("No Message", StringComparison.OrdinalIgnoreCase);
-            }).ToList();
-
-            if (errs.Count == 0)
-            {
-                audit.Passed++;
-            }
-            else
-            {
-                audit.Failed++;
-                var e0 = errs[0];
-                string p1 = "", p2 = "";
-                sap.FrameObj.GetPoints(grp.Key, ref p1, ref p2);
                 double x1 = 0, y1 = 0, z1 = 0, x2 = 0, y2 = 0, z2 = 0;
                 sap.PointObj.GetCoordCartesian(p1, ref x1, ref y1, ref z1, "Global");
                 sap.PointObj.GetCoordCartesian(p2, ref x2, ref y2, ref z2, "Global");
-                double len = isBeam ? Math.Sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)) : Math.Abs(z2 - z1);
-
-                audit.Failures.Add(new FailedFrameItem
-                {
-                    Story = e0.GetValueOrDefault("Story", ""),
-                    UniqueName = grp.Key,
-                    Section = e0.GetValueOrDefault("DesignSect", ""),
-                    LengthM = Math.Round(len, 2),
-                    Location = isBeam ? $"({x1:F2},{y1:F2})->({x2:F2},{y2:F2})" : $"({x1:F2},{y1:F2})",
-                    Combo = isBeam ? e0.GetValueOrDefault("VCombo", "") : e0.GetValueOrDefault("PMMCombo", ""),
-                    Message = e0.GetValueOrDefault("ErrMsg", "")
-                });
+                double len = isBeam
+                    ? Math.Sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1))
+                    : Math.Abs(z2 - z1);
+                string loc = isBeam ? $"({x1:F2},{y1:F2})->({x2:F2},{y2:F2})" : $"({x1:F2},{y1:F2})";
+                return (len, loc);
             }
         }
-        return audit;
-    }
-
-    private static void BuildRecommendations(EtabsQaAuditReport r, CodePack pack)
-    {
-        if (r.Geometry.RigidArmStubCount > 0)
-            r.Recommendations.Add($"Eliminate {r.Geometry.RigidArmStubCount} artificial RIGID_ARM stubs by aligning beam axes onto canonical column grid lines and enabling Rigid Zone Over Columns.");
-        if (!r.Geometry.RigidZoneOverColumnsEnabled)
-            r.Recommendations.Add("Enable 'Include Automatic Rigid Zone Area Over Column' (RigidZone=Yes) on all concrete column sections.");
-        if (r.Geometry.BeamCount > 0 && !r.Geometry.FrameAutoMeshEnabled)
-            r.Recommendations.Add("Enable Frame Auto Mesh (AtIntJoints=Yes, AtIntersect=Yes) on continuous beams so girder-to-secondary-beam joints transfer forces accurately without splitting girders.");
-        if (!r.Geometry.PDeltaEnabled)
-            r.Recommendations.Add("Enable Iterative P-Delta (Based on Loads: 1.2D + 0.5L) before final seismic drift and column design verification.");
-        if (r.BaseReactions.Count == 0 && r.Modal.ModesComputed == 0)
-            r.Recommendations.Add("Analysis result tables are empty (ETABS clears solver result buffers on close); run with runAnalysisAndDesign=true to execute analysis and populate modal, seismic, and drift audits.");
-        if (!r.Modal.Passed && r.Modal.ModesComputed > 0)
-            r.Recommendations.Add($"Modal mass participation ({r.Modal.CumulativeUx * 100:F1}% X / {r.Modal.CumulativeUy * 100:F1}% Y) is below {r.Modal.MinRequired * 100:F0}%; increase Eigen modes or switch to Ritz vectors.");
-        if (r.ColumnDesign.Failed > 0)
-            r.Recommendations.Add($"{r.ColumnDesign.Failed} column(s) exceed maximum reinforcement ratio or PMM capacity; after engineer approval, use etabs_update_sections to upsize failed column sections (e.g., C20x80 -> C25x90) or increase concrete grade.");
-        if (r.BeamDesign.Failed > 0)
-            r.Recommendations.Add($"{r.BeamDesign.Failed} beam(s) show design warnings (typically compatibility torsion on narrow 20cm spandrels carrying 40cm ribbed slabs under J={pack.Modifiers.BeamJ:F1}). Review equilibrium vs compatibility torsion per {pack.Name} before widening transfer girders.");
-        if (r.PunchingShear.Failed > 0)
-            r.Recommendations.Add($"{r.PunchingShear.Failed} slab-column joint(s) exceed punching shear ratio 1.00 (max {r.PunchingShear.MaxRatio:F2}); add drop panels, column capitals, or shear studs.");
-        if (r.TorsionalChecks.Any(t => t.Classification != "Regular"))
-            r.Recommendations.Add("Torsional irregularity detected (Max/Avg drift > 1.20) on one or more stories — verify torsional amplification factor Ax per code.");
+        catch { }
+        return (0.0, "");
     }
 
     private static void SelectAllCasesAndCombos(cSapModel sap)

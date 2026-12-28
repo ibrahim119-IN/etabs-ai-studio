@@ -314,7 +314,7 @@ args = ["--mcp"]
     public static void PrintHumanSummary(SetupReport r)
     {
         Console.WriteLine("=====================================================================");
-        Console.WriteLine("  ETABS AI Studio (v2.0.0) - Automatic AI Plugin & MCP Setup");
+        Console.WriteLine($"  ETABS AI Studio (v{McpServer.ServerVersion}) - Automatic AI Plugin & MCP Setup");
         Console.WriteLine("=====================================================================");
         Console.WriteLine($"  Executable : {r.ExecutablePath}");
         Console.WriteLine($"  Code Packs : {r.CodesDirectory}");
@@ -403,7 +403,7 @@ args = ["--mcp"]
 {
   "name": "etabs-ai-studio",
   "displayName": "ETABS AI Studio",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Open-source C# (.NET 8) MCP Server & Structural Engineering Studio for CSI ETABS 20-23 — automatic DXF topology cleaning, Gate 0 verification, Rigid Zone Over Columns, SBC/ACI/ECP code loading, section upgrades, live build-events/1 replay, and 10-point QA auditing.",
   "logo": "assets/logo.svg",
   "author": {

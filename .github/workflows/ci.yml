@@ -1,0 +1,48 @@
+name: Core Build, QA Unit Tests & Manifest Verification
+
+on:
+  push:
+    branches: [ master, main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ master, main ]
+
+jobs:
+  verify-core-and-qa:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build EtabsAiStudio.Core (Release)
+        run: dotnet build src/EtabsAiStudio.Core/EtabsAiStudio.Core.csproj -c Release --nologo
+
+      - name: Run Core, Gate 0, DXF & Zero-False-Pass QA Unit Tests
+        run: dotnet test tests/EtabsAiStudio.Core.Tests/EtabsAiStudio.Core.Tests.csproj -c Release --nologo --verbosity normal
+
+      - name: Verify All Plugin Manifests & Code Packs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $manifests = @("plugin.json", ".claude-plugin/plugin.json", "gemini-extension.json")
+          $versions = @()
+          foreach ($m in $manifests) {
+            $j = Get-Content -Raw $m | ConvertFrom-Json
+            Write-Host "$m -> version $($j.version)"
+            $versions += $j.version
+          }
+          if (($versions | Select-Object -Unique).Count -ne 1) {
+            throw "Manifest versions out of sync: $($versions -join ', ')"
+          }
+          $packs = Get-ChildItem -Path "codes" -Filter "*.json"
+          if ($packs.Count -lt 4) { throw "Expected at least 4 code packs in codes/, found $($packs.Count)" }
+          foreach ($p in $packs) {
+            $pj = Get-Content -Raw $p.FullName | ConvertFrom-Json
+            if ([string]::IsNullOrWhiteSpace($pj.id)) { throw "Code pack $($p.Name) missing id" }
+            Write-Host "Code pack OK: $($pj.id) ($($pj.country))"
+          }

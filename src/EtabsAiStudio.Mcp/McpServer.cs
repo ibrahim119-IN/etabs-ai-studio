@@ -12,7 +12,7 @@ namespace EtabsAiStudio.Mcp;
 public sealed class McpServer
 {
     public const string ServerName = "etabs-ai-studio";
-    public const string ServerVersion = "2.0.0";
+    public const string ServerVersion = "2.1.0";
 
     public static async Task RunStdioAsync(TextReader input, TextWriter output)
     {
@@ -91,7 +91,7 @@ public sealed class McpServer
                 ["name"] = ServerName,
                 ["version"] = ServerVersion
             },
-            ["instructions"] = "ETABS AI Studio v2.0.0: ALWAYS follow the 4-stage workflow: (1) dxf_inspect_layers -> (2) dxf_build_clean_spec (Gate 0 MUST pass + inspect rendered PNGs) -> (3) etabs_build_model + etabs_apply_code_loads -> (4) etabs_run_and_audit + (optional engineer-approved etabs_update_sections -> re-audit) + etabs_generate_report. Pass optional eventLogPath to stream live build-events/1 replay logs. Never skip Gate 0 or split continuous girders."
+            ["instructions"] = "ETABS AI Studio v2.1.0: ALWAYS follow the 4-stage workflow: (1) dxf_inspect_layers -> (2) dxf_build_clean_spec (Gate 0 MUST pass + inspect rendered PNGs) -> (3) etabs_build_model + etabs_apply_code_loads -> (4) etabs_run_and_audit (READ-ONLY safe by default; never overwrites original .edb; runs analysis on a safe copy when opted in; never issues false PASS on empty tables, N/C punching, or unverified wall/steel design) + (optional engineer-approved etabs_update_sections) + etabs_generate_report."
         };
     }
 
@@ -135,7 +135,7 @@ public sealed class McpServer
                 new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }),
 
             ToolDef("code_list_packs",
-                "List all available building code packs (SBC 301/304, ACI 318-19 / ASCE 7, ECP 203/201) with city seismic, wind & load combination presets.",
+                "List all available building code packs (UAE ADIBC/DM, SBC 301/304, ACI 318-19 / ASCE 7-22, ECP 203/201) with city seismic, wind & load combination presets.",
                 new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }),
 
             ToolDef("dxf_inspect_layers",
@@ -152,8 +152,8 @@ public sealed class McpServer
                 {
                     ["projectName"] = new JsonObject { ["type"] = "string" },
                     ["outputDir"] = new JsonObject { ["type"] = "string", ["description"] = "Output folder for model_spec.json and plan_renders/*.png." },
-                    ["codePackId"] = new JsonObject { ["type"] = "string", ["description"] = "Code pack ID (e.g., sbc-301-304, aci-318-19-asce-7-22, ecp-203-201)." },
-                    ["city"] = new JsonObject { ["type"] = "string", ["description"] = "City hazard preset (e.g., Jeddah, Riyadh, Madinah, Cairo, Dubai)." },
+                    ["codePackId"] = new JsonObject { ["type"] = "string", ["description"] = "Code pack ID (e.g., sbc-301-304, uae-adibc-asce-7, aci-318-19-asce-7-22, ecp-203-201)." },
+                    ["city"] = new JsonObject { ["type"] = "string", ["description"] = "City hazard preset (e.g., AbuDhabi, Dubai, Jeddah, Riyadh, Madinah, Cairo)." },
                     ["concreteFcuMpa"] = new JsonObject { ["type"] = "number", ["description"] = "Cube compressive strength fcu in MPa (e.g. 35 -> f'c=28 MPa)." },
                     ["rebarFyMpa"] = new JsonObject { ["type"] = "number", ["description"] = "Rebar yield strength fy in MPa (default 420)." },
                     ["eventLogPath"] = new JsonObject { ["type"] = "string", ["description"] = "Optional .events.jsonl path for live build-events/1 replay recording." },
@@ -247,15 +247,23 @@ public sealed class McpServer
                 }, ["upgrades"])),
 
             ToolDef("etabs_run_and_audit",
-                "Run full ETABS analysis (auto-escalating Modal modes to >=90% mass and auto-scaling RS_X/RS_Y to static base shear), run Concrete Frame Design, and perform a 10-point Engineering QA Audit with strict separate AnalysisPassed vs DesignPassed verdicts, accurate Cd/Ie drifts, torsional irregularity, punching shear, and planted column load transfer.",
+                "Safe Read-Only-by-Default Structural QA & Code Auditor (v2.1.0). By default (readOnly=true, runAnalysisAndDesign=false) strictly reads existing results without unlocking, mutating, or saving the original .edb. When runAnalysisAndDesign=true, defaults to analyzing a safe copy (_audit_copy.edb). Dynamically discovers ANY seismic case names (not just EQX/RS_X), reads model Cd/Ie & active Concrete/Steel/ShearWall codes directly from ETABS, audits Columns, Beams, Shear Walls, Steel Frames & Punching Shear (never counting N/C or empty tables as PASS).",
                 ObjSchema(new Dictionary<string, JsonObject>
                 {
                     ["edbPath"] = new JsonObject { ["type"] = "string", ["description"] = "Path to .edb model (optional if auditing currently open ETABS model)." },
                     ["specPath"] = new JsonObject { ["type"] = "string" },
-                    ["codePackId"] = new JsonObject { ["type"] = "string" },
+                    ["codePackId"] = new JsonObject { ["type"] = "string", ["description"] = "Optional code pack ID (e.g., uae-adibc-asce-7, sbc-301-304, aci-318-19-asce-7-22, ecp-203-201). Omit to audit using model-native settings." },
                     ["city"] = new JsonObject { ["type"] = "string" },
-                    ["runAnalysisAndDesign"] = new JsonObject { ["type"] = "boolean" },
-                    ["autoScaleResponseSpectrum"] = new JsonObject { ["type"] = "boolean" },
+                    ["readOnly"] = new JsonObject { ["type"] = "boolean", ["description"] = "Default true when runAnalysisAndDesign=false. Strictly prevents unlocking, mutating, or saving the .edb." },
+                    ["runAnalysisAndDesign"] = new JsonObject { ["type"] = "boolean", ["description"] = "Default false. Set true to run ETABS analysis and design (runs on a safe copy by default when edbPath is given)." },
+                    ["workOnCopy"] = new JsonObject { ["type"] = "boolean", ["description"] = "Default true. Copies edbPath to outputEdbPath (or *_audit_copy.edb) before running analysis so the original .edb is untouched." },
+                    ["outputEdbPath"] = new JsonObject { ["type"] = "string", ["description"] = "Optional path for the working/saved copy." },
+                    ["allowModelModifications"] = new JsonObject { ["type"] = "boolean", ["description"] = "Default false. Explicit opt-in to unlock model and escalate Modal modes / scale RS during analysis." },
+                    ["autoScaleResponseSpectrum"] = new JsonObject { ["type"] = "boolean", ["description"] = "Default false. Honored ONLY when allowModelModifications=true." },
+                    ["saveChanges"] = new JsonObject { ["type"] = "boolean", ["description"] = "Default false. Explicit opt-in to save after non-readonly run." },
+                    ["cdOverride"] = new JsonObject { ["type"] = "number", ["description"] = "Optional explicit Cd deflection amplification factor override." },
+                    ["ieOverride"] = new JsonObject { ["type"] = "number", ["description"] = "Optional explicit Ie seismic importance factor override." },
+                    ["driftLimitOverride"] = new JsonObject { ["type"] = "number", ["description"] = "Optional explicit allowable inelastic story drift ratio (e.g. 0.020 or 0.015)." },
                     ["outputAuditJsonPath"] = new JsonObject { ["type"] = "string" },
                     ["keepEtabsOpen"] = new JsonObject { ["type"] = "boolean" },
                     ["eventLogPath"] = new JsonObject { ["type"] = "string" },
